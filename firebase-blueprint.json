@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Nipa user profile root document acting as the ownership anchor for subcollections.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name shown in the HUD."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "A single voice or text message turn between the user and Nipa, optionally including a compact image thumbnail and grounding sources.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Message document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the conversation owner."
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["user", "nipa"],
+          "description": "Author role of the message."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "description": "Transcript or Nipa response text."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of message creation."
+        },
+        "actionUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional HTTPS action URL triggered by Nipa."
+        },
+        "imageThumb": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Optional compact JPEG data URL thumbnail of an attached image."
+        },
+        "sources": {
+          "type": "array",
+          "description": "Up to 5 verified web grounding source objects ({ title, uri })."
+        }
+      },
+      "required": ["id", "ownerId", "sender", "text", "createdAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "A long-term user preference, routine, fact, or task remembered by Nipa across sessions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Memory document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the memory owner."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 500,
+          "description": "Concise remembered fact, preference, or routine."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "routine", "fact", "task"],
+          "description": "Classification of the memory entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when memory was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when memory was last updated."
+        }
+      },
+      "required": ["id", "ownerId", "content", "category", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-only user profile document serving as the parent gate for messages and memories."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Owner-scoped cloud-synced conversation messages."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "Owner-scoped persistent Memory Vault entries."
+    }
+  }
+}

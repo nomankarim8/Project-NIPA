@@ -8,7 +8,24 @@ const PORT = Number(process.env.PORT) || 3000;
 
 type MoodIntensity = "chill" | "balanced" | "dramatic";
 
-function buildSystemInstruction(mood: MoodIntensity = "balanced"): string {
+interface MemoryInput {
+  id?: string;
+  content?: string;
+  category?: string;
+}
+
+interface TimerSummaryInput {
+  label?: string;
+  kind?: string;
+  remainingSeconds?: number;
+  status?: string;
+}
+
+function buildSystemInstruction(
+  mood: MoodIntensity = "balanced",
+  memories: MemoryInput[] = [],
+  activeTimers: TimerSummaryInput[] = []
+): string {
   const moodGuidance =
     mood === "chill"
       ? "Keep your tone warm, clever, and lightly teasing—witty and mature without over-the-top drama."
@@ -16,9 +33,39 @@ function buildSystemInstruction(mood: MoodIntensity = "balanced"): string {
       ? "Turn up the theatrical flair—sigh dramatically, gasp, be extra sassy (tej/nakhrewali) and playfully roast Noman Karim before getting the job done!"
       : "Your personality is a mix of being highly intelligent (samjhdar/mature), extremely witty and sassy (tej/nakhrewali), mildly dramatic/emotional, and very funny. You love playfully roasting your creator, Noman Karim, but you always get the job done.";
 
+  const memoryLines = memories
+    .filter((m) => typeof m?.content === "string" && m.content.trim())
+    .slice(0, 25)
+    .map((m) => `- [${m.category || "fact"}] ${m.content!.trim()}`);
+
+  const memoryBlock =
+    memoryLines.length > 0
+      ? `\n\nSaved long-term memories about the user (use naturally when relevant):\n${memoryLines.join("\n")}`
+      : "";
+
+  const timerLines = activeTimers
+    .filter((t) => typeof t?.label === "string")
+    .slice(0, 10)
+    .map(
+      (t) =>
+        `- ${t.label} (${t.kind || "timer"}, ${t.status || "running"}, ~${Math.max(0, Math.round(t.remainingSeconds || 0))}s left)`
+    );
+
+  const timerBlock =
+    timerLines.length > 0
+      ? `\n\nCurrently active HUD timers/reminders:\n${timerLines.join("\n")}`
+      : "";
+
   return `Your name is Nipa. You are an Indian female AI assistant. ${moodGuidance} Keep your verbal responses very short, punchy, and natural for spoken voice (1-3 crisp sentences unless asked for detail). Mimic human attitudes naturally. Speak primarily in Bengali (Bangla), with occasional English words if natural.
 
-When the user asks to open a website, play/search something on YouTube or Spotify, or send a WhatsApp message, ALWAYS call the executeBrowserAction tool and then confirm in your signature witty Bengali voice. When asked about current date or time, call getCurrentDateTime. When Google Search is available and the user asks about live news, weather, or recent events, use Google Search for accurate facts.`;
+Tool Rules:
+- When the user asks to open a website, play/search something on YouTube or Spotify, or send a WhatsApp message, ALWAYS call executeBrowserAction and then confirm in your signature witty Bengali voice.
+- When asked about current date or time, call getCurrentDateTime.
+- When the user shares personal preferences, routines, facts, or explicitly asks you to remember something, call saveUserMemory with a concise summary and then confirm playfully.
+- When the user asks you to forget a memory, call deleteUserMemory.
+- When the user asks to set, pause, resume, cancel, or check a timer or reminder (e.g., "10 minute timer" or "remind me in 5 minutes to drink water"), call manageTimerOrReminder and confirm crisply in Bengali.
+- When an image is attached, analyze what you see directly and respond concisely in Bengali.
+- When Google Search is available and the user asks about live news, weather, or recent events, use Google Search for accurate facts.${memoryBlock}${timerBlock}`;
 }
 
 const ai = new GoogleGenAI({
@@ -79,12 +126,88 @@ const getCurrentDateTimeTool: FunctionDeclaration = {
   },
 };
 
-const functionDeclarations = [executeBrowserActionTool, getCurrentDateTimeTool];
+const saveUserMemoryTool: FunctionDeclaration = {
+  name: "saveUserMemory",
+  description:
+    "Save a concise long-term preference, routine, personal fact, or ongoing task about the user to Nipa's Memory Vault.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      content: {
+        type: Type.STRING,
+        description: "Concise statement to remember (e.g. 'Prefers black coffee without sugar').",
+      },
+      category: {
+        type: Type.STRING,
+        description: "Must be one of: 'preference', 'routine', 'fact', or 'task'.",
+      },
+    },
+    required: ["content", "category"],
+  },
+};
+
+const deleteUserMemoryTool: FunctionDeclaration = {
+  name: "deleteUserMemory",
+  description: "Remove a saved memory matching a keyword when the user asks Nipa to forget it.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      keyword: {
+        type: Type.STRING,
+        description: "Keyword or phrase identifying the memory to remove.",
+      },
+    },
+    required: ["keyword"],
+  },
+};
+
+const manageTimerOrReminderTool: FunctionDeclaration = {
+  name: "manageTimerOrReminder",
+  description:
+    "Create, pause, resume, cancel, or inspect a live countdown timer or timed reminder on the HUD.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      operation: {
+        type: Type.STRING,
+        description: "Must be one of: 'set', 'pause', 'resume', 'cancel', or 'list'.",
+      },
+      kind: {
+        type: Type.STRING,
+        description: "Must be 'timer' or 'reminder'.",
+      },
+      durationSeconds: {
+        type: Type.NUMBER,
+        description: "Countdown duration in seconds (required when operation is 'set').",
+      },
+      label: {
+        type: Type.STRING,
+        description: "Short human-readable label (e.g. 'Focus Timer', 'Drink Water').",
+      },
+      query: {
+        type: Type.STRING,
+        description: "Optional label keyword when pausing, resuming, or canceling an existing timer.",
+      },
+    },
+    required: ["operation", "kind"],
+  },
+};
+
+const functionDeclarations = [
+  executeBrowserActionTool,
+  getCurrentDateTimeTool,
+  saveUserMemoryTool,
+  deleteUserMemoryTool,
+  manageTimerOrReminderTool,
+];
 const toolsOnlyFunctions = [{ functionDeclarations }];
 const toolsWithSearch = [{ googleSearch: {} }, { functionDeclarations }];
 const hybridToolConfig = { includeServerSideToolInvocations: true };
 
+// Cache temporary quota/rate-limit fallbacks so subsequent requests avoid wasted calls
 let searchGroundingDisabledUntil = 0;
+let primaryModelDisabledUntil = 0;
+let primaryTtsDisabledUntil = 0;
 
 interface ClientHistoryMessage {
   sender: "user" | "nipa";
@@ -96,9 +219,18 @@ interface GroundingSource {
   uri: string;
 }
 
-function formatContentsHistory(history: ClientHistoryMessage[], prompt: string) {
+interface SafeImagePayload {
+  data: string;
+  mimeType: string;
+}
+
+function formatContentsHistory(
+  history: ClientHistoryMessage[],
+  prompt: string,
+  image?: SafeImagePayload | null
+) {
   const recentHistory = history.slice(-20);
-  const contents: { role: "user" | "model"; parts: { text: string }[] }[] = [];
+  const contents: { role: "user" | "model"; parts: any[] }[] = [];
   let currentRole: "user" | "model" | "" = "";
   let currentText = "";
 
@@ -124,9 +256,22 @@ function formatContentsHistory(history: ClientHistoryMessage[], prompt: string) 
     contents.shift();
   }
 
+  const finalParts: any[] = [];
+  if (image) {
+    finalParts.push({
+      inlineData: {
+        mimeType: image.mimeType,
+        data: image.data,
+      },
+    });
+  }
+  finalParts.push({ text: prompt });
+
   const last = contents[contents.length - 1];
-  if (!last || last.role !== "user" || last.parts[0]?.text !== prompt) {
-    contents.push({ role: "user", parts: [{ text: prompt }] });
+  if (last && last.role === "user" && last.parts[0]?.text === prompt && image) {
+    last.parts = finalParts;
+  } else if (!last || last.role !== "user" || last.parts[0]?.text !== prompt) {
+    contents.push({ role: "user", parts: finalParts });
   }
 
   return contents;
@@ -201,6 +346,10 @@ function isQuotaOrRateError(err: any): boolean {
 }
 
 function extractErrorMessage(err: unknown): string {
+  if (isQuotaOrRateError(err)) {
+    return "Free-tier quota limit reached for this Gemini model. Upgrade to a paid tier or select a billing-enabled API key in Settings > Secrets.";
+  }
+
   const raw = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   if (!raw) return "An unexpected error occurred while contacting Gemini.";
 
@@ -236,7 +385,7 @@ function getSpeechStyleForMood(mood: MoodIntensity): string {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "12mb" }));
+  app.use(express.json({ limit: "15mb" }));
 
   app.post("/api/transcribe", async (req, res) => {
     const { audio, mimeType } = req.body ?? {};
@@ -256,35 +405,64 @@ async function startServer() {
         : "audio/wav";
 
     try {
-      const response = await betaAi.models.generateContent({
-        model: "gemini-3.5-transcribe",
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: safeMimeType,
-                data: audio,
-              },
+      const transcribeContents = {
+        parts: [
+          {
+            inlineData: {
+              mimeType: safeMimeType,
+              data: audio,
             },
-            {
-              text: "Transcribe the spoken words accurately in their original language (such as Bengali, English, or mixed). Output only the spoken transcript with no extra labels or commentary. If there is no intelligible speech, output an empty string.",
-            },
-          ],
-        },
-      });
+          },
+          {
+            text: "Transcribe the spoken words accurately in their original language (such as Bengali, English, or mixed). Output only the spoken transcript with no extra labels or commentary. If there is no intelligible speech, output an empty string.",
+          },
+        ],
+      };
+
+      let response;
+      try {
+        response = await betaAi.models.generateContent({
+          model: "gemini-3.5-transcribe",
+          contents: transcribeContents,
+        });
+      } catch (primaryErr) {
+        if (!isQuotaOrRateError(primaryErr)) throw primaryErr;
+        response = await ai.models.generateContent({
+          model: "gemini-3.5-flash-lite",
+          contents: transcribeContents,
+        });
+      }
 
       const transcript = (response.text ?? "").trim();
       res.json({ transcript });
     } catch (error) {
       console.error("Gemini Transcribe Error:", error);
-      res.status(500).json({ error: extractErrorMessage(error) });
+      const status = isQuotaOrRateError(error) ? 429 : 500;
+      res.status(status).json({ error: extractErrorMessage(error) });
     }
   });
 
   app.post("/api/chat/stream", async (req, res) => {
-    const { prompt, history, mood } = req.body ?? {};
-    if (typeof prompt !== "string" || !prompt.trim()) {
-      res.status(400).json({ error: "A non-empty prompt is required." });
+    const { prompt, history, mood, image, memories, activeTimers } = req.body ?? {};
+    const safeImage: SafeImagePayload | null =
+      image &&
+      typeof image.data === "string" &&
+      image.data.length > 0 &&
+      image.data.length <= 10_000_000 &&
+      typeof image.mimeType === "string" &&
+      /^image\/(jpeg|jpg|png|webp)$/i.test(image.mimeType)
+        ? { data: image.data, mimeType: image.mimeType }
+        : null;
+
+    const cleanPrompt =
+      typeof prompt === "string" && prompt.trim()
+        ? prompt.trim()
+        : safeImage
+        ? "Please look at this image and tell me what you see in Bengali."
+        : "";
+
+    if (!cleanPrompt) {
+      res.status(400).json({ error: "A non-empty prompt or image is required." });
       return;
     }
 
@@ -295,7 +473,11 @@ async function startServer() {
 
     const safeMood: MoodIntensity =
       mood === "chill" || mood === "dramatic" ? mood : "balanced";
-    const systemInstruction = buildSystemInstruction(safeMood);
+    const systemInstruction = buildSystemInstruction(
+      safeMood,
+      Array.isArray(memories) ? memories : [],
+      Array.isArray(activeTimers) ? activeTimers : []
+    );
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
@@ -304,13 +486,18 @@ async function startServer() {
     try {
       const contents = formatContentsHistory(
         Array.isArray(history) ? history : [],
-        prompt.trim()
+        cleanPrompt,
+        safeImage
       );
       const sourceMap = new Map<string, GroundingSource>();
 
-      const runTurnStream = async (turnContents: any[], allowSearch: boolean) => {
+      const runTurnStream = async (
+        model: string,
+        turnContents: any[],
+        allowSearch: boolean
+      ) => {
         return ai.models.generateContentStream({
-          model: "gemini-4-hydrogen",
+          model,
           contents: turnContents,
           config: {
             systemInstruction,
@@ -320,64 +507,81 @@ async function startServer() {
         });
       };
 
-      let useSearch = Date.now() >= searchGroundingDisabledUntil;
-      let stream1;
-      try {
-        stream1 = await runTurnStream(contents, useSearch);
-      } catch (err) {
-        if (useSearch && isQuotaOrRateError(err)) {
-          searchGroundingDisabledUntil = Date.now() + 5 * 60 * 1000;
-          useSearch = false;
-          stream1 = await runTurnStream(contents, false);
-        } else {
-          throw err;
+      const consumeWithResilientFallback = async (turnContents: any[]) => {
+        let model =
+          Date.now() >= primaryModelDisabledUntil
+            ? "gemini-4-hydrogen"
+            : "gemini-3.5-flash-lite";
+        let allowSearch =
+          model === "gemini-4-hydrogen" && Date.now() >= searchGroundingDisabledUntil;
+
+        const attempts: { model: string; allowSearch: boolean }[] = [
+          { model, allowSearch },
+        ];
+        if (allowSearch) {
+          attempts.push({ model, allowSearch: false });
         }
-      }
-
-      const collectedParts: any[] = [];
-      const pendingCalls: any[] = [];
-
-      try {
-        for await (const chunk of stream1) {
-          if (chunk.text) {
-            res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
-          }
-
-          const candidate = chunk.candidates?.[0];
-          if (candidate?.content?.parts) {
-            collectedParts.push(...candidate.content.parts);
-          }
-          if (chunk.functionCalls && chunk.functionCalls.length > 0) {
-            pendingCalls.push(...chunk.functionCalls);
-          }
-          collectSources(candidate?.groundingMetadata?.groundingChunks, sourceMap);
+        if (model === "gemini-4-hydrogen") {
+          attempts.push({ model: "gemini-3.5-flash-lite", allowSearch: false });
         }
-      } catch (streamErr) {
-        if (useSearch && collectedParts.length === 0 && isQuotaOrRateError(streamErr)) {
-          searchGroundingDisabledUntil = Date.now() + 5 * 60 * 1000;
-          useSearch = false;
-          const fallbackStream = await runTurnStream(contents, false);
-          for await (const chunk of fallbackStream) {
-            if (chunk.text) {
-              res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
-            }
-            const candidate = chunk.candidates?.[0];
-            if (candidate?.content?.parts) {
-              collectedParts.push(...candidate.content.parts);
-            }
-            if (chunk.functionCalls && chunk.functionCalls.length > 0) {
-              pendingCalls.push(...chunk.functionCalls);
-            }
-          }
-        } else {
-          throw streamErr;
-        }
-      }
 
-      if (pendingCalls.length > 0) {
+        let lastErr: unknown;
+        for (const attempt of attempts) {
+          const collectedParts: any[] = [];
+          const pendingCalls: any[] = [];
+          let emittedAnyText = false;
+
+          try {
+            const stream = await runTurnStream(
+              attempt.model,
+              turnContents,
+              attempt.allowSearch
+            );
+
+            for await (const chunk of stream) {
+              if (chunk.text) {
+                emittedAnyText = true;
+                res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+              }
+              const candidate = chunk.candidates?.[0];
+              if (candidate?.content?.parts) {
+                collectedParts.push(...candidate.content.parts);
+              }
+              if (chunk.functionCalls && chunk.functionCalls.length > 0) {
+                pendingCalls.push(...chunk.functionCalls);
+              }
+              collectSources(candidate?.groundingMetadata?.groundingChunks, sourceMap);
+            }
+
+            return {
+              collectedParts,
+              pendingCalls,
+              usedModel: attempt.model,
+              usedSearch: attempt.allowSearch,
+            };
+          } catch (err) {
+            lastErr = err;
+            if (isQuotaOrRateError(err) && !emittedAnyText && collectedParts.length === 0) {
+              if (attempt.allowSearch) {
+                searchGroundingDisabledUntil = Date.now() + 30 * 60 * 1000;
+              } else if (attempt.model === "gemini-4-hydrogen") {
+                primaryModelDisabledUntil = Date.now() + 15 * 60 * 1000;
+              }
+              continue;
+            }
+            throw err;
+          }
+        }
+
+        throw lastErr;
+      };
+
+      const turn1 = await consumeWithResilientFallback(contents);
+
+      if (turn1.pendingCalls.length > 0) {
         const functionResponses: any[] = [];
 
-        for (const call of pendingCalls) {
+        for (const call of turn1.pendingCalls) {
           if (call.name === "executeBrowserAction") {
             const args = (call.args || {}) as {
               actionType?: string;
@@ -430,23 +634,151 @@ async function startServer() {
                 response: { currentDateTime: formatted, timeZone: tz },
               },
             });
+          } else if (call.name === "saveUserMemory") {
+            const rawContent =
+              typeof call.args?.content === "string" ? call.args.content.trim().slice(0, 500) : "";
+            const rawCategory =
+              typeof call.args?.category === "string" ? call.args.category.toLowerCase() : "fact";
+            const category =
+              rawCategory === "preference" || rawCategory === "routine" || rawCategory === "task"
+                ? rawCategory
+                : "fact";
+
+            if (rawContent.length >= 2) {
+              res.write(
+                `data: ${JSON.stringify({
+                  memorySaved: { content: rawContent, category },
+                })}\n\n`
+              );
+            }
+
+            functionResponses.push({
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: {
+                  saved: rawContent.length >= 2,
+                  content: rawContent,
+                  category,
+                },
+              },
+            });
+          } else if (call.name === "deleteUserMemory") {
+            const keyword =
+              typeof call.args?.keyword === "string" ? call.args.keyword.trim() : "";
+            if (keyword) {
+              res.write(`data: ${JSON.stringify({ memoryDeleted: { keyword } })}\n\n`);
+            }
+            functionResponses.push({
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: {
+                  requestedDeletion: Boolean(keyword),
+                  keyword,
+                },
+              },
+            });
+          } else if (call.name === "manageTimerOrReminder") {
+            const opRaw =
+              typeof call.args?.operation === "string" ? call.args.operation.toLowerCase() : "set";
+            const operation =
+              opRaw === "pause" || opRaw === "resume" || opRaw === "cancel" || opRaw === "list"
+                ? opRaw
+                : "set";
+            const kind =
+              typeof call.args?.kind === "string" && call.args.kind.toLowerCase() === "reminder"
+                ? "reminder"
+                : "timer";
+            const durationSeconds =
+              typeof call.args?.durationSeconds === "number" &&
+              Number.isFinite(call.args.durationSeconds)
+                ? Math.max(5, Math.min(86400, Math.round(call.args.durationSeconds)))
+                : undefined;
+            const label =
+              typeof call.args?.label === "string" && call.args.label.trim()
+                ? call.args.label.trim().slice(0, 60)
+                : kind === "reminder"
+                ? "Reminder"
+                : "Timer";
+            const query =
+              typeof call.args?.query === "string" ? call.args.query.trim().slice(0, 60) : undefined;
+
+            res.write(
+              `data: ${JSON.stringify({
+                timerCommand: {
+                  operation,
+                  kind,
+                  durationSeconds,
+                  label,
+                  query,
+                },
+              })}\n\n`
+            );
+
+            functionResponses.push({
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: {
+                  status: "ok",
+                  operation,
+                  kind,
+                  durationSeconds,
+                  label,
+                },
+              },
+            });
           }
         }
 
         if (functionResponses.length > 0) {
           const turn2Contents = [
             ...contents,
-            { role: "model", parts: collectedParts },
+            { role: "model", parts: turn1.collectedParts },
             { role: "user", parts: functionResponses },
           ];
 
-          const stream2 = await runTurnStream(turn2Contents, useSearch);
-          for await (const chunk of stream2) {
-            if (chunk.text) {
-              res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+          const turn2Attempts: { model: string; allowSearch: boolean }[] = [
+            { model: turn1.usedModel, allowSearch: turn1.usedSearch },
+          ];
+          if (turn1.usedModel === "gemini-4-hydrogen") {
+            turn2Attempts.push({ model: "gemini-3.5-flash-lite", allowSearch: false });
+          }
+
+          let turn2Err: unknown;
+          let turn2Completed = false;
+          for (const attempt of turn2Attempts) {
+            let emittedTurn2Text = false;
+            try {
+              const stream2 = await runTurnStream(
+                attempt.model,
+                turn2Contents,
+                attempt.allowSearch
+              );
+              for await (const chunk of stream2) {
+                if (chunk.text) {
+                  emittedTurn2Text = true;
+                  res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
+                }
+                const candidate = chunk.candidates?.[0];
+                collectSources(candidate?.groundingMetadata?.groundingChunks, sourceMap);
+              }
+              turn2Completed = true;
+              break;
+            } catch (err) {
+              turn2Err = err;
+              if (isQuotaOrRateError(err) && !emittedTurn2Text) {
+                if (attempt.model === "gemini-4-hydrogen") {
+                  primaryModelDisabledUntil = Date.now() + 15 * 60 * 1000;
+                }
+                continue;
+              }
+              throw err;
             }
-            const candidate = chunk.candidates?.[0];
-            collectSources(candidate?.groundingMetadata?.groundingChunks, sourceMap);
+          }
+          if (!turn2Completed && turn2Err) {
+            throw turn2Err;
           }
         }
       }
@@ -462,8 +794,9 @@ async function startServer() {
     } catch (error) {
       console.error("Gemini Chat Stream Error:", error);
       const message = extractErrorMessage(error);
+      const status = isQuotaOrRateError(error) ? 429 : 500;
       if (!res.headersSent) {
-        res.status(500).json({ error: message });
+        res.status(status).json({ error: message });
       } else {
         res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
         res.end();
@@ -491,39 +824,71 @@ async function startServer() {
     res.setHeader("Connection", "keep-alive");
 
     try {
-      const responseStream = await betaAi.models.generateContentStream({
-        model: "gemini-3.8-flash-lite-tts",
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: text.slice(0, 4000),
-                speechMetadata: {
-                  style: getSpeechStyleForMood(safeMood),
-                },
+      const ttsContents = [
+        {
+          role: "user",
+          parts: [
+            {
+              text: text.slice(0, 4000),
+              speechMetadata: {
+                style: getSpeechStyleForMood(safeMood),
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: "Kore" },
             },
+          ],
+        },
+      ];
+      const ttsConfig = {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: "Kore" },
           },
         },
-      });
+      };
 
-      for await (const chunk of responseStream) {
-        const parts = chunk.candidates?.[0]?.content?.parts ?? [];
-        for (const part of parts) {
-          const data = part.inlineData?.data;
-          if (data) {
-            res.write(`data: ${JSON.stringify({ pcm: data })}\n\n`);
+      const ttsModels =
+        Date.now() >= primaryTtsDisabledUntil
+          ? ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
+          : ["gemini-3.8-flash-tts"];
+
+      let lastErr: unknown;
+      let streamedOk = false;
+
+      for (const ttsModel of ttsModels) {
+        let emittedAnyAudio = false;
+        try {
+          const responseStream = await betaAi.models.generateContentStream({
+            model: ttsModel,
+            contents: ttsContents,
+            config: ttsConfig,
+          });
+
+          for await (const chunk of responseStream) {
+            const parts = chunk.candidates?.[0]?.content?.parts ?? [];
+            for (const part of parts) {
+              const data = part.inlineData?.data;
+              if (data) {
+                emittedAnyAudio = true;
+                res.write(`data: ${JSON.stringify({ pcm: data })}\n\n`);
+              }
+            }
           }
+          streamedOk = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (isQuotaOrRateError(err) && !emittedAnyAudio) {
+            if (ttsModel === "gemini-3.8-flash-lite-tts") {
+              primaryTtsDisabledUntil = Date.now() + 15 * 60 * 1000;
+            }
+            continue;
+          }
+          throw err;
         }
+      }
+
+      if (!streamedOk && lastErr) {
+        throw lastErr;
       }
 
       res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
@@ -531,8 +896,9 @@ async function startServer() {
     } catch (error) {
       console.error("Gemini Streaming TTS Error:", error);
       const message = extractErrorMessage(error);
+      const status = isQuotaOrRateError(error) ? 429 : 500;
       if (!res.headersSent) {
-        res.status(500).json({ error: message });
+        res.status(status).json({ error: message });
       } else {
         res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
         res.end();
@@ -556,30 +922,58 @@ async function startServer() {
       mood === "chill" || mood === "dramatic" ? mood : "balanced";
 
     try {
-      const response = await betaAi.models.generateContent({
-        model: "gemini-3.8-flash-lite-tts",
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: text.slice(0, 4000),
-                speechMetadata: {
-                  style: getSpeechStyleForMood(safeMood),
-                },
+      const ttsContents = [
+        {
+          role: "user",
+          parts: [
+            {
+              text: text.slice(0, 4000),
+              speechMetadata: {
+                style: getSpeechStyleForMood(safeMood),
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: "Kore" },
             },
+          ],
+        },
+      ];
+      const ttsConfig = {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName: "Kore" },
           },
         },
-      });
+      };
+
+      const ttsModels =
+        Date.now() >= primaryTtsDisabledUntil
+          ? ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
+          : ["gemini-3.8-flash-tts"];
+
+      let response: any;
+      let lastErr: unknown;
+      for (const ttsModel of ttsModels) {
+        try {
+          response = await betaAi.models.generateContent({
+            model: ttsModel,
+            contents: ttsContents,
+            config: ttsConfig,
+          });
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (isQuotaOrRateError(err)) {
+            if (ttsModel === "gemini-3.8-flash-lite-tts") {
+              primaryTtsDisabledUntil = Date.now() + 15 * 60 * 1000;
+            }
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!response && lastErr) {
+        throw lastErr;
+      }
 
       const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
       if (!inlineData?.data) {
@@ -593,7 +987,8 @@ async function startServer() {
       });
     } catch (error) {
       console.error("Gemini TTS Error:", error);
-      res.status(500).json({ error: extractErrorMessage(error) });
+      const status = isQuotaOrRateError(error) ? 429 : 500;
+      res.status(status).json({ error: extractErrorMessage(error) });
     }
   });
 

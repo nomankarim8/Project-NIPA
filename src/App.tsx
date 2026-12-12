@@ -10,8 +10,31 @@ import {
   MessageSquareText,
   Settings,
   ExternalLink,
+  Camera,
+  ImagePlus,
+  X,
+  Sun,
+  Timer,
+  LogIn,
+  LogOut,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from "firebase/auth";
+import { auth, googleProvider } from "./firebase";
+import {
+  clearUserMessages,
+  deleteUserMemoryDoc,
+  ensureUserProfile,
+  saveUserMemory,
+  saveUserMessage,
+  subscribeUserMemories,
+  subscribeUserMessages,
+} from "./services/firebaseService";
 import {
   streamNipaResponse,
   streamNipaSpeech,
@@ -24,6 +47,8 @@ import Visualizer from "./components/Visualizer";
 import PermissionModal from "./components/PermissionModal";
 import ChatDrawer from "./components/ChatDrawer";
 import SettingsModal from "./components/SettingsModal";
+import CameraModal from "./components/CameraModal";
+import TimerHud from "./components/TimerHud";
 import {
   StreamingPcmPlayer,
   getPlaybackAudioMetrics,
@@ -31,12 +56,18 @@ import {
   playSoundEffect,
   stopCurrentAudio,
 } from "./utils/audioUtils";
+import { processImageFile } from "./utils/imageUtils";
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type AppState,
+  type AttachedImage,
   type ChatMessage,
   type GroundingSource,
+  type HudTimer,
+  type MemoryCategory,
+  type MemoryItem,
+  type TimerCommand,
 } from "./types";
 
 const EMPTY_METRICS: AudioMetrics = {
@@ -51,22 +82,81 @@ export default function App() {
     appStateRef.current = appState;
   }, [appState]);
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const userRef = useRef<User | null>(null);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  const [localMessages, setLocalMessages] = useState<ChatMessage[]>(() => {
     const saved = localStorage.getItem("nipa_chat_history");
     if (saved) {
       try {
         return JSON.parse(saved);
-      } catch (e) {
-        console.error("Failed to parse chat history", e);
+      } catch {
+        // Ignore parse failure
       }
     }
     return [];
   });
+  const [cloudMessages, setCloudMessages] = useState<ChatMessage[]>([]);
+  const messages = user ? cloudMessages : localMessages;
   const messagesRef = useRef(messages);
   useEffect(() => {
     messagesRef.current = messages;
-    localStorage.setItem("nipa_chat_history", JSON.stringify(messages));
   }, [messages]);
+  useEffect(() => {
+    localStorage.setItem("nipa_chat_history", JSON.stringify(localMessages));
+  }, [localMessages]);
+
+  const [localMemories, setLocalMemories] = useState<MemoryItem[]>(() => {
+    const saved = localStorage.getItem("nipa_memories");
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    return [];
+  });
+  const [cloudMemories, setCloudMemories] = useState<MemoryItem[]>([]);
+  const memories = user ? cloudMemories : localMemories;
+  const memoriesRef = useRef(memories);
+  useEffect(() => {
+    memoriesRef.current = memories;
+  }, [memories]);
+  useEffect(() => {
+    localStorage.setItem("nipa_memories", JSON.stringify(localMemories));
+  }, [localMemories]);
+
+  const [timers, setTimers] = useState<HudTimer[]>(() => {
+    const saved = localStorage.getItem("nipa_timers");
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as HudTimer[];
+        const now = Date.now();
+        return parsed.map((t) => {
+          if (t.status === "running" && t.targetEndMs) {
+            const left = Math.max(0, t.targetEndMs - now);
+            return left <= 0
+              ? { ...t, remainingMs: 0, status: "ringing" as const }
+              : { ...t, remainingMs: left };
+          }
+          return t;
+        });
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    return [];
+  });
+  const timersRef = useRef(timers);
+  useEffect(() => {
+    timersRef.current = timers;
+    localStorage.setItem("nipa_timers", JSON.stringify(timers));
+  }, [timers]);
 
   const [settings, setSettings] = useState<AppSettings>(() => {
     const saved = localStorage.getItem("nipa_settings");
@@ -99,11 +189,19 @@ export default function App() {
   const [showPermissionModal, setShowPermissionModal] = useState(false);
   const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const [pendingImage, setPendingImage] = useState<AttachedImage | null>(null);
+  const pendingImageRef = useRef<AttachedImage | null>(null);
+  useEffect(() => {
+    pendingImageRef.current = pendingImage;
+  }, [pendingImage]);
+
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [liveCaption, setLiveCaption] = useState<{
     userText: string;
     nipaText: string;
+    imageThumb?: string;
     sources: GroundingSource[];
     visible: boolean;
   }>({
@@ -117,6 +215,82 @@ export default function App() {
   const turnAbortRef = useRef<AbortController | null>(null);
   const captionTimerRef = useRef<number | null>(null);
   const spaceHeldRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Firebase Auth listener & real-time cloud sync
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return unsubAuth;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) {
+      setCloudMessages([]);
+      setCloudMemories([]);
+      return;
+    }
+
+    let unsubMsgs: (() => void) | undefined;
+    let unsubMems: (() => void) | undefined;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        await ensureUserProfile(user);
+        if (cancelled) return;
+        unsubMsgs = subscribeUserMessages(
+          user.uid,
+          (items) => setCloudMessages(items),
+          () => setErrorMessage("Could not sync conversation history from cloud.")
+        );
+        unsubMems = subscribeUserMemories(
+          user.uid,
+          (items) => setCloudMemories(items),
+          () => setErrorMessage("Could not sync Memory Vault from cloud.")
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to initialize cloud sync."
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unsubMsgs?.();
+      unsubMems?.();
+    };
+  }, [authReady, user]);
+
+  // Live countdown ticker (only runs while at least one timer is active)
+  const hasRunningTimers = timers.some((t) => t.status === "running");
+  useEffect(() => {
+    if (!hasRunningTimers) return;
+    const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      let completedAny = false;
+      setTimers((prev) =>
+        prev.map((t) => {
+          if (t.status !== "running" || !t.targetEndMs) return t;
+          const remaining = Math.max(0, t.targetEndMs - now);
+          if (remaining <= 0) {
+            completedAny = true;
+            return { ...t, remainingMs: 0, targetEndMs: null, status: "ringing" };
+          }
+          return { ...t, remainingMs: remaining };
+        })
+      );
+      if (completedAny) {
+        playSoundEffect("alarm", settingsRef.current.soundEffects);
+      }
+    }, 250);
+    return () => window.clearInterval(intervalId);
+  }, [hasRunningTimers]);
 
   const clearCaptionTimer = () => {
     if (captionTimerRef.current !== null) {
@@ -156,28 +330,194 @@ export default function App() {
     stopCurrentAudio();
   }, []);
 
+  const persistMessage = useCallback(async (msg: ChatMessage) => {
+    const activeUser = userRef.current;
+    if (activeUser) {
+      try {
+        await saveUserMessage(activeUser.uid, msg);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to save message to cloud."
+        );
+      }
+    } else {
+      setLocalMessages((prev) => [...prev, msg]);
+    }
+  }, []);
+
+  const handleAddMemory = useCallback(
+    async (content: string, category: MemoryCategory) => {
+      const clean = content.trim();
+      if (clean.length < 2) return;
+      const activeUser = userRef.current;
+      if (activeUser) {
+        try {
+          await saveUserMemory(activeUser.uid, clean, category);
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to save memory."
+          );
+        }
+      } else {
+        const now = Date.now();
+        setLocalMemories((prev) => [
+          {
+            id: `mem_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            content: clean,
+            category,
+            createdAt: now,
+            updatedAt: now,
+          },
+          ...prev,
+        ]);
+      }
+    },
+    []
+  );
+
+  const handleDeleteMemory = useCallback(async (id: string) => {
+    const activeUser = userRef.current;
+    if (activeUser) {
+      try {
+        await deleteUserMemoryDoc(activeUser.uid, id);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to delete memory."
+        );
+      }
+    } else {
+      setLocalMemories((prev) => prev.filter((m) => m.id !== id));
+    }
+  }, []);
+
+  const handleDeleteMemoryByKeyword = useCallback(
+    (keyword: string) => {
+      const lower = keyword.toLowerCase();
+      const matches = memoriesRef.current.filter((m) =>
+        m.content.toLowerCase().includes(lower)
+      );
+      for (const m of matches) {
+        handleDeleteMemory(m.id);
+      }
+    },
+    [handleDeleteMemory]
+  );
+
+  const handleTimerCommand = useCallback((cmd: TimerCommand) => {
+    if (cmd.operation === "set" && cmd.durationSeconds && cmd.durationSeconds > 0) {
+      const totalMs = cmd.durationSeconds * 1000;
+      const now = Date.now();
+      const newTimer: HudTimer = {
+        id: `tmr_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        label: cmd.label || (cmd.kind === "reminder" ? "Reminder" : "Timer"),
+        kind: cmd.kind === "reminder" ? "reminder" : "timer",
+        totalMs,
+        remainingMs: totalMs,
+        targetEndMs: now + totalMs,
+        status: "running",
+        createdAt: now,
+      };
+      setTimers((prev) => [newTimer, ...prev].slice(0, 6));
+      playSoundEffect("ready", settingsRef.current.soundEffects);
+      return;
+    }
+
+    const keyword = (cmd.query || cmd.label || "").toLowerCase();
+    const matchesLabel = (t: HudTimer) =>
+      !keyword || t.label.toLowerCase().includes(keyword);
+
+    if (cmd.operation === "pause") {
+      const now = Date.now();
+      setTimers((prev) =>
+        prev.map((t) =>
+          t.status === "running" && matchesLabel(t)
+            ? {
+                ...t,
+                remainingMs: t.targetEndMs ? Math.max(0, t.targetEndMs - now) : t.remainingMs,
+                targetEndMs: null,
+                status: "paused",
+              }
+            : t
+        )
+      );
+    } else if (cmd.operation === "resume") {
+      const now = Date.now();
+      setTimers((prev) =>
+        prev.map((t) =>
+          t.status === "paused" && matchesLabel(t)
+            ? { ...t, targetEndMs: now + t.remainingMs, status: "running" }
+            : t
+        )
+      );
+    } else if (cmd.operation === "cancel") {
+      setTimers((prev) => prev.filter((t) => !matchesLabel(t)));
+    }
+  }, []);
+
+  const toggleTimerPause = useCallback((id: string) => {
+    const now = Date.now();
+    setTimers((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t;
+        if (t.status === "running") {
+          return {
+            ...t,
+            remainingMs: t.targetEndMs ? Math.max(0, t.targetEndMs - now) : t.remainingMs,
+            targetEndMs: null,
+            status: "paused",
+          };
+        }
+        if (t.status === "paused") {
+          return {
+            ...t,
+            targetEndMs: now + t.remainingMs,
+            status: "running",
+          };
+        }
+        return t;
+      })
+    );
+  }, []);
+
+  const dismissOrRemoveTimer = useCallback((id: string) => {
+    setTimers((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const handleUserPrompt = useCallback(
-    async (finalTranscript: string) => {
-      const trimmed = finalTranscript.trim();
-      if (!trimmed) {
+    async (rawPrompt: string, explicitImage?: AttachedImage | null) => {
+      const attached = explicitImage ?? pendingImageRef.current;
+      const trimmed =
+        rawPrompt.trim() ||
+        (attached ? "এটা কী? একটু দেখে বলো।" : "");
+
+      if (!trimmed && !attached) {
         setAppState("idle");
         return;
+      }
+
+      if (attached && !explicitImage) {
+        setPendingImage(null);
       }
 
       clearCaptionTimer();
       setErrorMessage(null);
 
       const userMessage: ChatMessage = {
-        id: `${Date.now()}-u`,
+        id: `${String(Date.now()).padStart(14, "0")}_u_${Math.random()
+          .toString(36)
+          .slice(2, 6)}`,
         sender: "user",
         text: trimmed,
         timestamp: Date.now(),
+        imageThumb: attached?.thumbUrl,
       };
       const updatedHistory = [...messagesRef.current, userMessage];
-      setMessages(updatedHistory);
+      await persistMessage(userMessage);
+
       setLiveCaption({
         userText: trimmed,
         nipaText: "",
+        imageThumb: attached?.thumbUrl,
         sources: [],
         visible: true,
       });
@@ -231,7 +571,11 @@ export default function App() {
             }
           } catch (ttsErr) {
             if (!abortController.signal.aborted) {
-              console.error("Streaming TTS sentence error:", ttsErr);
+              setErrorMessage(
+                ttsErr instanceof Error
+                  ? ttsErr.message
+                  : "Voice playback failed. Showing text response instead."
+              );
             }
           }
         });
@@ -246,12 +590,13 @@ export default function App() {
           return;
         }
 
-        const boundaryRegex = /^([\s\S]{14,}?[.!?।\n]+)\s+([\s\S]*)$/;
-        let match = sentenceBuffer.match(boundaryRegex);
-        while (match) {
-          enqueueSentenceSpeech(match[1]);
-          sentenceBuffer = match[2];
-          match = sentenceBuffer.match(boundaryRegex);
+        if (queuedSentences === 0 && sentenceBuffer.length >= 220) {
+          const boundaryRegex = /^([\s\S]{80,}?[.!?।\n]+)\s+([\s\S]*)$/;
+          const match = sentenceBuffer.match(boundaryRegex);
+          if (match) {
+            enqueueSentenceSpeech(match[1]);
+            sentenceBuffer = match[2];
+          }
         }
       };
 
@@ -259,10 +604,24 @@ export default function App() {
         let openedActionUrl: string | undefined;
         let streamedSources: GroundingSource[] = [];
 
+        const now = Date.now();
+        const activeTimersSummary = timersRef.current.map((t) => ({
+          label: t.label,
+          kind: t.kind,
+          status: t.status,
+          remainingSeconds:
+            t.status === "running" && t.targetEndMs
+              ? Math.max(0, Math.round((t.targetEndMs - now) / 1000))
+              : Math.round(t.remainingMs / 1000),
+        }));
+
         const result = await streamNipaResponse({
           prompt: trimmed,
           history: updatedHistory,
           mood: currentMood,
+          image: attached,
+          memories: memoriesRef.current,
+          activeTimers: activeTimersSummary,
           signal: abortController.signal,
           onAction: (action) => {
             openedActionUrl = action.url;
@@ -273,6 +632,15 @@ export default function App() {
           onSources: (sources) => {
             streamedSources = sources;
             setLiveCaption((prev) => ({ ...prev, sources }));
+          },
+          onMemorySaved: (mem) => {
+            handleAddMemory(mem.content, mem.category);
+          },
+          onMemoryDeleted: (keyword) => {
+            handleDeleteMemoryByKeyword(keyword);
+          },
+          onTimerCommand: (cmd) => {
+            handleTimerCommand(cmd);
           },
           onChunk: (delta, fullText) => {
             setLiveCaption((prev) => ({
@@ -292,17 +660,21 @@ export default function App() {
         }
 
         const nipaMessage: ChatMessage = {
-          id: `${Date.now()}-n`,
+          id: `${String(Date.now()).padStart(14, "0")}_n_${Math.random()
+            .toString(36)
+            .slice(2, 6)}`,
           sender: "nipa",
           text: result.text,
           timestamp: Date.now(),
           sources: result.sources.length > 0 ? result.sources : streamedSources,
           actionUrl: result.actionUrl || openedActionUrl,
         };
-        setMessages((prev) => [...prev, nipaMessage]);
+        await persistMessage(nipaMessage);
+
         setLiveCaption({
           userText: trimmed,
           nipaText: result.text,
+          imageThumb: attached?.thumbUrl,
           sources: nipaMessage.sources ?? [],
           visible: true,
         });
@@ -334,7 +706,13 @@ export default function App() {
         }
       }
     },
-    [scheduleCaptionFade]
+    [
+      handleAddMemory,
+      handleDeleteMemoryByKeyword,
+      handleTimerCommand,
+      persistMessage,
+      scheduleCaptionFade,
+    ]
   );
 
   const startSingleVoiceCapture = useCallback(async () => {
@@ -362,7 +740,7 @@ export default function App() {
 
         try {
           const transcript = await transcribeAudio(wavBase64, "audio/wav");
-          if (!transcript) {
+          if (!transcript && !pendingImageRef.current) {
             setAppState("idle");
             return;
           }
@@ -387,6 +765,13 @@ export default function App() {
     }
   }, [handleUserPrompt]);
 
+  const bargeInToListen = useCallback(() => {
+    cancelOngoingTurn();
+    appStateRef.current = "idle";
+    setAppState("idle");
+    startSingleVoiceCapture();
+  }, [cancelOngoingTurn, startSingleVoiceCapture]);
+
   const handleVoiceButton = useCallback(() => {
     if (appStateRef.current === "listening") {
       voiceCaptureRef.current?.finish(true);
@@ -408,9 +793,26 @@ export default function App() {
     startSingleVoiceCapture();
   }, [cancelOngoingTurn, scheduleCaptionFade, startSingleVoiceCapture]);
 
+  const handleOrbClick = useCallback(() => {
+    if (appStateRef.current === "idle") {
+      startSingleVoiceCapture();
+    } else if (appStateRef.current === "listening") {
+      voiceCaptureRef.current?.finish(true);
+      voiceCaptureRef.current = null;
+    } else if (appStateRef.current === "speaking") {
+      bargeInToListen();
+    }
+  }, [bargeInToListen, startSingleVoiceCapture]);
+
   useEffect(() => {
     const isTypingOrModalOpen = () => {
-      if (showTextInput || showSettingsModal || showHistoryDrawer || showPermissionModal) {
+      if (
+        showTextInput ||
+        showSettingsModal ||
+        showHistoryDrawer ||
+        showPermissionModal ||
+        showCameraModal
+      ) {
         return true;
       }
       const tag = document.activeElement?.tagName;
@@ -418,6 +820,13 @@ export default function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Escape" && appStateRef.current === "speaking") {
+        cancelOngoingTurn();
+        setAppState("idle");
+        scheduleCaptionFade();
+        return;
+      }
+
       if (e.code !== "Space" || e.repeat) return;
       if (isTypingOrModalOpen()) return;
 
@@ -427,9 +836,8 @@ export default function App() {
         startSingleVoiceCapture();
       } else if (appStateRef.current === "speaking") {
         e.preventDefault();
-        cancelOngoingTurn();
-        setAppState("idle");
-        scheduleCaptionFade();
+        spaceHeldRef.current = true;
+        bargeInToListen();
       }
     };
 
@@ -455,7 +863,9 @@ export default function App() {
     showSettingsModal,
     showHistoryDrawer,
     showPermissionModal,
+    showCameraModal,
     startSingleVoiceCapture,
+    bargeInToListen,
     cancelOngoingTurn,
     scheduleCaptionFade,
   ]);
@@ -470,7 +880,7 @@ export default function App() {
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!textInput.trim() || appState !== "idle") return;
+    if ((!textInput.trim() && !pendingImage) || appState !== "idle") return;
 
     playSoundEffect("send", settings.soundEffects);
     const prompt = textInput;
@@ -479,21 +889,83 @@ export default function App() {
     handleUserPrompt(prompt);
   };
 
+  const handleImageSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const processed = await processImageFile(file);
+      setPendingImage(processed);
+      playSoundEffect("ready", settings.soundEffects);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Could not process selected image."
+      );
+    }
+  };
+
+  const handleAuthAction = async () => {
+    try {
+      setErrorMessage(null);
+      if (user) {
+        await signOut(auth);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Authentication failed. Please try again."
+      );
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (user) {
+      await clearUserMessages(
+        user.uid,
+        cloudMessages.map((m) => m.id)
+      );
+    } else {
+      setLocalMessages([]);
+    }
+    setLiveCaption({ userText: "", nipaText: "", sources: [], visible: false });
+    resetNipaSession();
+  };
+
   return (
-    <div className="h-[100dvh] w-screen bg-[#050505] text-white flex flex-col items-center justify-between font-sans relative overflow-hidden m-0 p-0">
+    <div className="h-[100dvh] w-screen bg-[#03070b] text-white flex flex-col items-center justify-between font-sans relative overflow-hidden m-0 p-0">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleImageSelected}
+        className="hidden"
+      />
+
       {showPermissionModal && (
         <PermissionModal onClose={() => setShowPermissionModal(false)} />
       )}
 
+      <CameraModal
+        isOpen={showCameraModal}
+        onCapture={(img) => {
+          setPendingImage(img);
+          playSoundEffect("ready", settings.soundEffects);
+        }}
+        onUploadFallback={() => fileInputRef.current?.click()}
+        onClose={() => setShowCameraModal(false)}
+      />
+
       <ChatDrawer
         isOpen={showHistoryDrawer}
         messages={messages}
+        memories={memories}
+        isSignedIn={Boolean(user)}
+        userDisplayName={user?.displayName || undefined}
         onClose={() => setShowHistoryDrawer(false)}
-        onClearHistory={() => {
-          setMessages([]);
-          setLiveCaption({ userText: "", nipaText: "", sources: [], visible: false });
-          resetNipaSession();
-        }}
+        onClearHistory={handleClearHistory}
+        onAddMemory={handleAddMemory}
+        onDeleteMemory={handleDeleteMemory}
       />
 
       <SettingsModal
@@ -509,7 +981,7 @@ export default function App() {
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -16 }}
-            className="absolute top-16 left-1/2 -translate-x-1/2 z-30 max-w-md w-[90%] bg-red-950/85 border border-red-500/40 text-red-100 text-xs md:text-sm px-4 py-2.5 rounded-xl backdrop-blur-md shadow-xl flex items-center justify-between gap-3"
+            className="absolute top-16 left-1/2 -translate-x-1/2 z-30 max-w-md w-[90%] bg-red-950/95 border border-red-500/45 text-red-100 text-xs md:text-sm px-4 py-2.5 rounded-xl shadow-xl flex items-center justify-between gap-3"
           >
             <span className="truncate">{errorMessage}</span>
             <button
@@ -522,12 +994,7 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      <div className="absolute inset-0 w-full h-full overflow-hidden pointer-events-none">
-        <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] bg-violet-900/20 blur-[120px] rounded-full" />
-        <div className="absolute bottom-[-20%] right-[-10%] w-[50%] h-[50%] bg-cyan-900/15 blur-[120px] rounded-full" />
-      </div>
-
-      <header className="absolute top-0 left-0 w-full flex justify-between items-center z-20 shrink-0 px-6 py-4 md:px-10 md:py-5">
+      <header className="absolute top-0 left-0 w-full flex justify-between items-center z-20 shrink-0 px-5 py-4 md:px-10 md:py-5">
         <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
           <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-cyan-500 via-violet-500 to-pink-500 flex items-center justify-center font-bold text-sm">
             N
@@ -537,10 +1004,31 @@ export default function App() {
 
         <div className="flex items-center gap-2 shrink-0">
           <button
+            type="button"
+            onClick={handleAuthAction}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/5 hover:bg-white/10 transition-colors border border-white/10 text-xs font-medium text-white/85 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+            title={user ? `Signed in as ${user.displayName || user.email}` : "Sign in with Google for Cloud Sync"}
+          >
+            {user ? (
+              <>
+                <LogOut size={14} className="text-cyan-300" />
+                <span className="hidden sm:inline max-w-[100px] truncate">
+                  {user.displayName?.split(" ")[0] || "Account"}
+                </span>
+              </>
+            ) : (
+              <>
+                <LogIn size={14} className="text-cyan-300" />
+                <span className="hidden sm:inline">Sign In</span>
+              </>
+            )}
+          </button>
+
+          <button
             onClick={() => setShowHistoryDrawer(true)}
             className="p-2.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors border border-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
-            title="Conversation History"
-            aria-label="Open Conversation History"
+            title="History & Memory Vault"
+            aria-label="Open History and Memory Vault"
           >
             <MessageSquareText size={18} className="opacity-80" />
           </button>
@@ -567,7 +1055,15 @@ export default function App() {
         </div>
       </header>
 
-      <main className="absolute inset-0 flex flex-row items-center justify-between w-full h-full z-10 overflow-hidden pt-20 pb-36 px-6 md:px-12 pointer-events-none">
+      <div className="absolute top-18 left-5 md:left-10 z-20 pointer-events-none">
+        <TimerHud
+          timers={timers}
+          onTogglePause={toggleTimerPause}
+          onDismissOrRemove={dismissOrRemoveTimer}
+        />
+      </div>
+
+      <main className="absolute inset-0 flex flex-row items-center justify-between w-full h-full z-10 overflow-hidden pt-20 pb-40 px-6 md:px-12 pointer-events-none">
         <div className="flex w-[28%] lg:w-[22%] h-full flex-col justify-center z-10">
           <div className="h-6">
             <AnimatePresence>
@@ -586,8 +1082,12 @@ export default function App() {
           </div>
         </div>
 
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
-          <Visualizer state={appState} getAudioMetrics={getAudioMetrics} />
+        <div className="absolute inset-0 flex items-center justify-center z-0 pointer-events-auto">
+          <Visualizer
+            state={appState}
+            getAudioMetrics={getAudioMetrics}
+            onOrbClick={handleOrbClick}
+          />
         </div>
 
         <div className="flex w-[28%] lg:w-[22%] h-full flex-col justify-center z-10">
@@ -609,7 +1109,7 @@ export default function App() {
         </div>
       </main>
 
-      <footer className="absolute bottom-0 left-0 w-full flex flex-col items-center justify-end pb-5 md:pb-7 px-4 z-20 shrink-0 gap-3 pointer-events-none">
+      <footer className="absolute bottom-0 left-0 w-full flex flex-col items-center justify-end pb-5 md:pb-7 px-4 z-20 shrink-0 gap-2.5 pointer-events-none">
         <AnimatePresence>
           {liveCaption.visible && (liveCaption.userText || liveCaption.nipaText) && (
             <motion.div
@@ -617,20 +1117,32 @@ export default function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
               transition={{ duration: 0.2 }}
-              className="pointer-events-auto max-w-xl w-full bg-black/55 backdrop-blur-md border border-white/10 rounded-2xl px-4 py-3 text-center space-y-1.5 shadow-2xl"
+              className="pointer-events-auto max-w-xl w-full bg-[#070b11]/92 border border-white/12 rounded-2xl px-4 py-3 text-center space-y-1.5 shadow-2xl"
             >
-              {liveCaption.userText && (
-                <p className="text-xs text-violet-200/75 truncate">
-                  <span className="font-mono text-violet-300/90 mr-1.5">You:</span>
-                  {liveCaption.userText}
-                </p>
-              )}
-              {liveCaption.nipaText && (
-                <p className="text-sm md:text-[15px] text-white/95 leading-snug line-clamp-3">
-                  <span className="font-mono text-cyan-300 mr-1.5">Nipa:</span>
-                  {liveCaption.nipaText}
-                </p>
-              )}
+              <div className="flex items-center justify-center gap-3">
+                {liveCaption.imageThumb && (
+                  <img
+                    src={liveCaption.imageThumb}
+                    alt="Attached visual"
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-lg object-cover border border-white/15 shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1 space-y-1">
+                  {liveCaption.userText && (
+                    <p className="text-xs text-violet-200/80 truncate">
+                      <span className="font-mono text-violet-300 mr-1.5">You:</span>
+                      {liveCaption.userText}
+                    </p>
+                  )}
+                  {liveCaption.nipaText && (
+                    <p className="text-sm md:text-[15px] text-white/95 leading-snug line-clamp-3">
+                      <span className="font-mono text-cyan-300 mr-1.5">Nipa:</span>
+                      {liveCaption.nipaText}
+                    </p>
+                  )}
+                </div>
+              </div>
               {liveCaption.sources.length > 0 && (
                 <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 pt-0.5 text-[11px] text-white/55">
                   {liveCaption.sources.slice(0, 3).map((src) => (
@@ -652,26 +1164,70 @@ export default function App() {
         </AnimatePresence>
 
         <AnimatePresence>
+          {pendingImage && appState === "idle" && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 10 }}
+              className="pointer-events-auto flex items-center gap-3 bg-[#0a1017]/95 border border-cyan-400/35 rounded-xl px-3 py-2 shadow-xl max-w-md w-full"
+            >
+              <img
+                src={pendingImage.thumbUrl}
+                alt="Ready to ask Nipa"
+                className="w-11 h-11 rounded-lg object-cover border border-white/15 shrink-0"
+              />
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-medium text-white truncate">
+                  Image ready for Nipa
+                </p>
+                <p className="text-[11px] text-white/55 truncate">
+                  Speak or type a question about this image
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleUserPrompt("এটা কী? একটু বিস্তারিত বলো।")}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                Analyze
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingImage(null)}
+                className="p-1.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 shrink-0"
+                aria-label="Remove attached image"
+              >
+                <X size={15} />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
           {showTextInput && appState === "idle" && (
             <motion.form
               initial={{ opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 16 }}
               onSubmit={handleTextSubmit}
-              className="pointer-events-auto w-full max-w-md flex items-center gap-2 bg-white/5 border border-white/15 rounded-full p-1.5 pl-4 backdrop-blur-md shadow-2xl"
+              className="pointer-events-auto w-full max-w-md flex items-center gap-2 bg-[#0a1017]/95 border border-white/15 rounded-full p-1.5 pl-4 shadow-2xl"
             >
               <input
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                placeholder="Type a message to Nipa..."
+                placeholder={
+                  pendingImage
+                    ? "Ask Nipa about this image..."
+                    : "Type a message to Nipa..."
+                }
                 className="flex-1 bg-transparent border-none outline-none text-white placeholder:text-white/35 text-sm"
                 autoFocus
               />
               <button
                 type="submit"
-                disabled={!textInput.trim()}
-                className="p-2.5 rounded-full bg-cyan-500/80 hover:bg-cyan-500 disabled:opacity-40 disabled:hover:bg-cyan-500/80 transition-colors text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                disabled={!textInput.trim() && !pendingImage}
+                className="p-2.5 rounded-full bg-cyan-500/85 hover:bg-cyan-400 disabled:opacity-40 transition-colors text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                 aria-label="Send message"
               >
                 <Send size={15} />
@@ -680,7 +1236,70 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        <div className="pointer-events-auto flex items-center gap-3">
+        {appState === "idle" && !showTextInput && !pendingImage && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                handleUserPrompt(
+                  "আজকের তারিখ, সময়, আবহাওয়া আর প্রধান খবরগুলো সংক্ষেপে বলো।"
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/10 border border-white/10 text-xs text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Sun size={13} className="text-amber-300" />
+              <span>Daily Briefing</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleTimerCommand({
+                  operation: "set",
+                  kind: "timer",
+                  durationSeconds: 25 * 60,
+                  label: "Focus Timer",
+                })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/10 border border-white/10 text-xs text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Timer size={13} className="text-cyan-300" />
+              <span>Focus Timer · 25m</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCameraModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/10 border border-white/10 text-xs text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Camera size={13} className="text-violet-300" />
+              <span>Snap & Ask</span>
+            </button>
+          </div>
+        )}
+
+        <div className="pointer-events-auto flex items-center gap-2.5">
+          {appState === "idle" && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowCameraModal(true)}
+                className="p-3.5 rounded-full bg-white/5 border border-white/15 hover:bg-white/10 transition-colors shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                title="Camera Snap"
+                aria-label="Open Camera Snap"
+              >
+                <Camera size={18} className="opacity-80" />
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="p-3.5 rounded-full bg-white/5 border border-white/15 hover:bg-white/10 transition-colors shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                title="Upload Image"
+                aria-label="Upload Image"
+              >
+                <ImagePlus size={18} className="opacity-80" />
+              </button>
+            </>
+          )}
+
           <button
             onClick={handleVoiceButton}
             disabled={appState === "processing"}

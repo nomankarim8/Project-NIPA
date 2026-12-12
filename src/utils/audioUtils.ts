@@ -255,7 +255,10 @@ export async function playPCM(base64Data: string): Promise<void> {
   }
 }
 
-export function playSoundEffect(type: "listen" | "send" | "ready", enabled = true): void {
+export function playSoundEffect(
+  type: "listen" | "send" | "ready" | "alarm",
+  enabled = true
+): void {
   if (!enabled) return;
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -263,6 +266,28 @@ export function playSoundEffect(type: "listen" | "send" | "ready", enabled = tru
 
     const ctx = new AudioContextClass();
     const now = ctx.currentTime;
+
+    if (type === "alarm") {
+      const notes = [880, 1174.66, 880, 1174.66];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        const start = now + idx * 0.18;
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.08, start);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.15);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.16);
+        if (idx === notes.length - 1) {
+          osc.onended = () => ctx.close().catch(() => {});
+        }
+      });
+      return;
+    }
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 

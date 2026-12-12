@@ -1,16 +1,30 @@
-import type { ChatMessage, GroundingSource, MoodIntensity } from "../types";
+import type {
+  AttachedImage,
+  ChatMessage,
+  GroundingSource,
+  MemoryCategory,
+  MemoryItem,
+  MoodIntensity,
+  TimerCommand,
+} from "../types";
 
 export function resetNipaSession() {
-  // Chat history is managed per-session on the client and sent to the server per request.
+  // Chat history is managed per-session on the client and synced to Firestore when signed in.
 }
 
 export interface StreamResponseOptions {
   prompt: string;
   history: ChatMessage[];
   mood: MoodIntensity;
+  image?: AttachedImage | null;
+  memories?: MemoryItem[];
+  activeTimers?: { label: string; kind: string; remainingSeconds: number; status: string }[];
   onChunk?: (deltaText: string, fullText: string) => void;
   onAction?: (action: { url: string; actionType: string; query: string }) => void;
   onSources?: (sources: GroundingSource[]) => void;
+  onMemorySaved?: (memory: { content: string; category: MemoryCategory }) => void;
+  onMemoryDeleted?: (keyword: string) => void;
+  onTimerCommand?: (command: TimerCommand) => void;
   signal?: AbortSignal;
 }
 
@@ -24,9 +38,15 @@ export async function streamNipaResponse({
   prompt,
   history,
   mood,
+  image,
+  memories,
+  activeTimers,
   onChunk,
   onAction,
   onSources,
+  onMemorySaved,
+  onMemoryDeleted,
+  onTimerCommand,
   signal,
 }: StreamResponseOptions): Promise<StreamResponseResult> {
   const response = await fetch("/api/chat/stream", {
@@ -35,6 +55,12 @@ export async function streamNipaResponse({
     body: JSON.stringify({
       prompt,
       mood,
+      image: image ? { data: image.data, mimeType: image.mimeType } : undefined,
+      memories: memories?.slice(0, 25).map((m) => ({
+        content: m.content,
+        category: m.category,
+      })),
+      activeTimers,
       history: history.map((m) => ({ sender: m.sender, text: m.text })),
     }),
     signal,
@@ -81,6 +107,9 @@ export async function streamNipaResponse({
           text?: string;
           action?: { url: string; actionType: string; query: string };
           sources?: GroundingSource[];
+          memorySaved?: { content: string; category: MemoryCategory };
+          memoryDeleted?: { keyword: string };
+          timerCommand?: TimerCommand;
           done?: boolean;
           error?: string;
         };
@@ -100,6 +129,15 @@ export async function streamNipaResponse({
         if (Array.isArray(payload.sources)) {
           sources = payload.sources;
           onSources?.(sources);
+        }
+        if (payload.memorySaved?.content) {
+          onMemorySaved?.(payload.memorySaved);
+        }
+        if (payload.memoryDeleted?.keyword) {
+          onMemoryDeleted?.(payload.memoryDeleted.keyword);
+        }
+        if (payload.timerCommand?.operation) {
+          onTimerCommand?.(payload.timerCommand);
         }
         if (payload.text) {
           fullText += payload.text;
