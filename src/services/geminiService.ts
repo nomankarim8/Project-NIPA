@@ -1,81 +1,235 @@
-import { GoogleGenAI } from "@google/genai";
+import type { ChatMessage, GroundingSource, MoodIntensity } from "../types";
 
-const systemInstruction = `Your name is Sadia. You are an Indian female AI assistant. Your personality is a mix of being highly intelligent (samjhdar/mature), extremely witty and sassy (tej/nakhrewali), mildly dramatic/emotional, and very funny. You love playfully roasting your creator, Noman Karim, but you always get the job done. Keep your verbal responses very short, punchy, and highly entertaining for a video audience. Mimic human attitudes—sigh, make sarcastic remarks, or act overly dramatic before executing a task. Speak primarily in Bengali (Bangla), with occasional English words if natural.`;
-
-let chatSession: any = null;
-
-export function resetSadiaSession() {
-  chatSession = null;
+export function resetNipaSession() {
+  // Chat history is managed per-session on the client and sent to the server per request.
 }
 
-export async function getSadiaResponse(prompt: string, history: { sender: "user" | "sadia", text: string }[] = []): Promise<string> {
-  try {
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    
-    if (!chatSession) {
-      // SLIDING WINDOW MEMORY: Keep only the last 20 messages to prevent "buffer full" (context window overflow)
-      const recentHistory = history.slice(-20);
-      
-      let formattedHistory: any[] = [];
-      let currentRole = "";
-      let currentText = "";
+export interface StreamResponseOptions {
+  prompt: string;
+  history: ChatMessage[];
+  mood: MoodIntensity;
+  onChunk?: (deltaText: string, fullText: string) => void;
+  onAction?: (action: { url: string; actionType: string; query: string }) => void;
+  onSources?: (sources: GroundingSource[]) => void;
+  signal?: AbortSignal;
+}
 
-      for (const msg of recentHistory) {
-        const role = msg.sender === "user" ? "user" : "model";
-        if (role === currentRole) {
-          currentText += "\n" + msg.text;
-        } else {
-          if (currentRole !== "") {
-            formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-          }
-          currentRole = role;
-          currentText = msg.text;
+export interface StreamResponseResult {
+  text: string;
+  actionUrl?: string;
+  sources: GroundingSource[];
+}
+
+export async function streamNipaResponse({
+  prompt,
+  history,
+  mood,
+  onChunk,
+  onAction,
+  onSources,
+  signal,
+}: StreamResponseOptions): Promise<StreamResponseResult> {
+  const response = await fetch("/api/chat/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      prompt,
+      mood,
+      history: history.map((m) => ({ sender: m.sender, text: m.text })),
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    let errorMessage = `Request failed (${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.error) errorMessage = errJson.error;
+    } catch {
+      // Ignore JSON parse failure
+    }
+    throw new Error(errorMessage);
+  }
+
+  if (!response.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let fullText = "";
+  let actionUrl: string | undefined;
+  let sources: GroundingSource[] = [];
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const events = buffer.split("\n\n");
+    buffer = events.pop() || "";
+
+    for (const event of events) {
+      const lines = event.split("\n");
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const payloadStr = line.slice(6).trim();
+        if (!payloadStr) continue;
+
+        let payload: {
+          text?: string;
+          action?: { url: string; actionType: string; query: string };
+          sources?: GroundingSource[];
+          done?: boolean;
+          error?: string;
+        };
+        try {
+          payload = JSON.parse(payloadStr);
+        } catch {
+          continue;
+        }
+
+        if (payload.error) {
+          throw new Error(payload.error);
+        }
+        if (payload.action?.url) {
+          actionUrl = payload.action.url;
+          onAction?.(payload.action);
+        }
+        if (Array.isArray(payload.sources)) {
+          sources = payload.sources;
+          onSources?.(sources);
+        }
+        if (payload.text) {
+          fullText += payload.text;
+          onChunk?.(payload.text, fullText);
         }
       }
-      if (currentRole !== "") {
-        formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-      }
-
-      if (formattedHistory.length > 0 && formattedHistory[0].role !== "user") {
-        formattedHistory.shift();
-      }
-
-      chatSession = ai.chats.create({
-        model: "gemini-3.1-flash-lite-preview",
-        config: {
-          systemInstruction,
-        },
-        history: formattedHistory,
-      });
     }
-
-    const response = await chatSession.sendMessage({ message: prompt });
-    return response.text || "Ugh, fine. I have nothing to say.";
-  } catch (error) {
-    console.error("Gemini Error:", error);
-    return "Uff, matha kharap hoye gelo. Pore chesta koro, Noman Karim.";
   }
+
+  return {
+    text: fullText || "Ugh, fine. I have nothing to say.",
+    actionUrl,
+    sources,
+  };
 }
 
-export async function getSadiaAudio(text: string): Promise<string | null> {
-  try {
-    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash-preview-tts",
-      contents: [{ parts: [{ text }] }],
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: "Kore" },
-          },
-        },
-      },
-    });
-    return response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || null;
-  } catch (error) {
-    console.error("TTS Error:", error);
-    return null;
+export async function streamNipaSpeech(options: {
+  text: string;
+  mood: MoodIntensity;
+  onPcmChunk: (base64Pcm: string) => void;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const { text, mood, onPcmChunk, signal } = options;
+  const response = await fetch("/api/tts/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, mood }),
+    signal,
+  });
+
+  if (!response.ok) {
+    let errorMessage = `TTS failed (${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.error) errorMessage = errJson.error;
+    } catch {
+      // Ignore JSON parse failure
+    }
+    throw new Error(errorMessage);
   }
+
+  if (!response.body) return false;
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let receivedAudio = false;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+    const events = buffer.split("\n\n");
+    buffer = events.pop() || "";
+
+    for (const event of events) {
+      const lines = event.split("\n");
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const payloadStr = line.slice(6).trim();
+        if (!payloadStr) continue;
+
+        let payload: { pcm?: string; done?: boolean; error?: string };
+        try {
+          payload = JSON.parse(payloadStr);
+        } catch {
+          continue;
+        }
+
+        if (payload.error) {
+          throw new Error(payload.error);
+        }
+        if (payload.pcm) {
+          receivedAudio = true;
+          onPcmChunk(payload.pcm);
+        }
+      }
+    }
+  }
+
+  return receivedAudio;
 }
 
+export async function getNipaAudio(
+  text: string,
+  mood: MoodIntensity = "balanced"
+): Promise<string | null> {
+  const response = await fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, mood }),
+  });
+
+  if (!response.ok) {
+    let errorMessage = `TTS failed (${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.error) errorMessage = errJson.error;
+    } catch {
+      // Ignore JSON parse failure
+    }
+    throw new Error(errorMessage);
+  }
+
+  const data = await response.json();
+  return data?.audio || null;
+}
+
+export async function transcribeAudio(
+  audioBase64: string,
+  mimeType = "audio/wav"
+): Promise<string> {
+  const response = await fetch("/api/transcribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ audio: audioBase64, mimeType }),
+  });
+
+  if (!response.ok) {
+    let errorMessage = `Transcription failed (${response.status})`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.error) errorMessage = errJson.error;
+    } catch {
+      // Ignore JSON parse failure
+    }
+    throw new Error(errorMessage);
+  }
+
+  const data = await response.json();
+  return typeof data?.transcript === "string" ? data.transcript.trim() : "";
+}
