@@ -1,12 +1,29 @@
 import type { AudioMetrics } from "../services/voiceService";
+import type { LanguageMode } from "../types";
 
 const EMPTY_BANDS = new Array<number>(16).fill(0);
 
 let activeAnalyser: AnalyserNode | null = null;
 let activeFreqBuffer: Uint8Array<ArrayBuffer> | null = null;
 let activeStopHandler: (() => void) | null = null;
+let isBrowserSpeechActive = false;
+let browserSpeechPulse = 0;
 
 export function getPlaybackAudioMetrics(): AudioMetrics {
+  if (isBrowserSpeechActive) {
+    const t = performance.now() * 0.012;
+    browserSpeechPulse *= 0.88;
+    const base = 0.28 + Math.sin(t) * 0.14 + Math.sin(t * 2.3) * 0.1 + browserSpeechPulse * 0.35;
+    const bands = new Array<number>(16);
+    for (let i = 0; i < 16; i++) {
+      bands[i] = Math.max(
+        0.05,
+        Math.min(1, base * (0.65 + 0.45 * Math.sin(t * 1.4 + i * 0.55)))
+      );
+    }
+    return { level: Math.min(1, base), bands };
+  }
+
   if (!activeAnalyser || !activeFreqBuffer) {
     return { level: 0, bands: EMPTY_BANDS };
   }
@@ -26,6 +43,14 @@ export function getPlaybackAudioMetrics(): AudioMetrics {
 }
 
 export function stopCurrentAudio(): void {
+  isBrowserSpeechActive = false;
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore speechSynthesis cancel errors
+    }
+  }
   if (activeStopHandler) {
     const handler = activeStopHandler;
     activeStopHandler = null;
@@ -33,6 +58,99 @@ export function stopCurrentAudio(): void {
   }
   activeAnalyser = null;
   activeFreqBuffer = null;
+}
+
+export function speakWithBrowserVoice(
+  text: string,
+  languageMode: LanguageMode = "bengali",
+  signal?: AbortSignal
+): Promise<boolean> {
+  if (
+    typeof window === "undefined" ||
+    !("speechSynthesis" in window) ||
+    !text.trim() ||
+    signal?.aborted
+  ) {
+    return Promise.resolve(false);
+  }
+
+  stopCurrentAudio();
+
+  return new Promise<boolean>((resolve) => {
+    try {
+      const synth = window.speechSynthesis;
+      const utterance = new SpeechSynthesisUtterance(text.trim());
+      const voices = synth.getVoices();
+
+      const hasBengaliScript = /[\u0980-\u09FF]/.test(text);
+      const preferredLangPrefixes =
+        languageMode === "bengali" || hasBengaliScript
+          ? ["bn-bd", "bn-in", "bn", "en-in"]
+          : languageMode === "banglish"
+          ? ["en-in", "bn-bd", "en-gb", "en"]
+          : ["en-in", "en-gb", "en-us", "en"];
+
+      let chosen: SpeechSynthesisVoice | undefined;
+      for (const prefix of preferredLangPrefixes) {
+        const matches = voices.filter((v) =>
+          v.lang.toLowerCase().startsWith(prefix)
+        );
+        if (matches.length > 0) {
+          chosen =
+            matches.find((v) => /female|samantha|aria|google|lekha|priya|kalpana/i.test(v.name)) ||
+            matches[0];
+          break;
+        }
+      }
+
+      if (chosen) {
+        utterance.voice = chosen;
+        utterance.lang = chosen.lang;
+      } else {
+        utterance.lang =
+          languageMode === "bengali" || hasBengaliScript ? "bn-BD" : "en-IN";
+      }
+      utterance.rate = 1.02;
+      utterance.pitch = 1.06;
+
+      let settled = false;
+      const cleanup = (didSpeak: boolean) => {
+        if (settled) return;
+        settled = true;
+        isBrowserSpeechActive = false;
+        activeStopHandler = null;
+        signal?.removeEventListener("abort", onAbort);
+        resolve(didSpeak);
+      };
+
+      const onAbort = () => {
+        try {
+          synth.cancel();
+        } catch {
+          // Ignore
+        }
+        cleanup(false);
+      };
+
+      activeStopHandler = onAbort;
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      utterance.onstart = () => {
+        isBrowserSpeechActive = true;
+        browserSpeechPulse = 0.7;
+      };
+      utterance.onboundary = () => {
+        browserSpeechPulse = 0.9;
+      };
+      utterance.onend = () => cleanup(true);
+      utterance.onerror = () => cleanup(false);
+
+      synth.speak(utterance);
+    } catch {
+      isBrowserSpeechActive = false;
+      resolve(false);
+    }
+  });
 }
 
 export class StreamingPcmPlayer {

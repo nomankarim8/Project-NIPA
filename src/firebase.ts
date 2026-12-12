@@ -1,5 +1,12 @@
 import { initializeApp } from "firebase/app";
-import { getAuth, GoogleAuthProvider } from "firebase/auth";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from "firebase/auth";
 import {
   doc,
   getDocFromServer,
@@ -7,10 +14,58 @@ import {
 } from "firebase/firestore";
 import firebaseConfig from "../firebase-applet-config.json";
 
+export const WORKSPACE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/tasks",
+] as const;
+
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
 export const googleProvider = new GoogleAuthProvider();
+for (const scope of WORKSPACE_SCOPES) {
+  googleProvider.addScope(scope);
+}
+googleProvider.setCustomParameters({
+  include_granted_scopes: "true",
+});
+
+// Strict in-memory only OAuth token cache (never persisted to localStorage/sessionStorage)
+let cachedAccessToken: string | null = null;
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedAccessToken;
+}
+
+export function setWorkspaceAccessToken(token: string | null): void {
+  cachedAccessToken = token;
+}
+
+onAuthStateChanged(auth, (currentUser) => {
+  if (!currentUser) {
+    cachedAccessToken = null;
+  }
+});
+
+export async function signInWithGoogleWorkspace(): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken ?? null;
+  if (accessToken) {
+    cachedAccessToken = accessToken;
+  }
+  return { user: result.user, accessToken };
+}
+
+export async function signOutWorkspace(): Promise<void> {
+  cachedAccessToken = null;
+  await signOut(auth);
+}
 
 export enum OperationType {
   CREATE = "create",

@@ -76,6 +76,19 @@
         "sources": {
           "type": "array",
           "description": "Up to 5 verified web grounding source objects ({ title, uri })."
+        },
+        "attachmentName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional filename of an attached document or code snippet."
+        },
+        "cards": {
+          "type": "array",
+          "description": "Up to 4 structured HUD action cards attached to this response."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether the user pinned this message in Conversation History."
         }
       },
       "required": ["id", "ownerId", "sender", "text", "createdAt"]

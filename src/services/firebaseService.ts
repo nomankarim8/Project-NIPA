@@ -87,6 +87,10 @@ export function subscribeUserMessages(
           actionUrl: typeof d.actionUrl === "string" ? d.actionUrl : undefined,
           imageThumb: typeof d.imageThumb === "string" ? d.imageThumb : undefined,
           sources: Array.isArray(d.sources) ? d.sources : undefined,
+          attachmentName:
+            typeof d.attachmentName === "string" ? d.attachmentName : undefined,
+          cards: Array.isArray(d.cards) ? d.cards : undefined,
+          isPinned: typeof d.isPinned === "boolean" ? d.isPinned : false,
         });
       });
       items.sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
@@ -140,10 +144,64 @@ export async function saveUserMessage(
       }));
   }
 
+  if (message.attachmentName && message.attachmentName.trim()) {
+    payload.attachmentName = message.attachmentName.trim().slice(0, 200);
+  }
+
+  if (Array.isArray(message.cards) && message.cards.length > 0) {
+    payload.cards = message.cards.slice(0, 4).map((c) => {
+      const cardObj: Record<string, unknown> = {
+        id: String(c.id || `card_${Date.now()}`).slice(0, 128),
+        type:
+          c.type === "weather" || c.type === "youtube" || c.type === "workspace"
+            ? c.type
+            : "draft",
+        title: String(c.title || "Card").slice(0, 200),
+      };
+      if (typeof c.subtitle === "string" && c.subtitle) {
+        cardObj.subtitle = c.subtitle.slice(0, 300);
+      }
+      if (typeof c.content === "string" && c.content) {
+        cardObj.content = c.content.slice(0, 4000);
+      }
+      if (c.channel === "whatsapp" || c.channel === "email" || c.channel === "code") {
+        cardObj.channel = c.channel;
+      }
+      if (typeof c.language === "string" && c.language) {
+        cardObj.language = c.language.slice(0, 40);
+      }
+      if (typeof c.recipient === "string" && c.recipient) {
+        cardObj.recipient = c.recipient.slice(0, 200);
+      }
+      if (typeof c.url === "string" && /^https:\/\//i.test(c.url)) {
+        cardObj.url = c.url.slice(0, 1000);
+      }
+      return cardObj;
+    });
+  }
+
+  if (typeof message.isPinned === "boolean") {
+    payload.isPinned = message.isPinned;
+  }
+
   try {
     await setDoc(doc(db, "users", uid, "messages", safeId), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleUserMessagePin(
+  uid: string,
+  messageId: string,
+  isPinned: boolean
+): Promise<void> {
+  const safeId = sanitizeDocId(messageId, "msg");
+  const path = `users/${uid}/messages/${safeId}`;
+  try {
+    await updateDoc(doc(db, "users", uid, "messages", safeId), { isPinned });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

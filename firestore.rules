@@ -63,9 +63,33 @@ service cloud.firestore {
         );
     }
 
+    function isValidCardList(cards) {
+      return cards is list
+        && cards.size() <= 4
+        && (
+          cards.size() == 0
+          || (
+            cards[0] is map
+            && cards[0].keys().hasAll(['id', 'type', 'title'])
+            && cards[0].keys().hasOnly(['id', 'type', 'title', 'subtitle', 'content', 'channel', 'language', 'recipient', 'url'])
+            && cards[0].id is string
+            && cards[0].id.size() <= 128
+            && cards[0].type in ['draft', 'weather', 'youtube', 'workspace']
+            && cards[0].title is string
+            && cards[0].title.size() <= 200
+            && (!('subtitle' in cards[0]) || (cards[0].subtitle is string && cards[0].subtitle.size() <= 300))
+            && (!('content' in cards[0]) || (cards[0].content is string && cards[0].content.size() <= 4000))
+            && (!('channel' in cards[0]) || cards[0].channel in ['whatsapp', 'email', 'code'])
+            && (!('language' in cards[0]) || (cards[0].language is string && cards[0].language.size() <= 40))
+            && (!('recipient' in cards[0]) || (cards[0].recipient is string && cards[0].recipient.size() <= 200))
+            && (!('url' in cards[0]) || (cards[0].url is string && cards[0].url.size() <= 1000))
+          )
+        );
+    }
+
     function isValidConversationMessage(data, userId, messageId) {
       return data.keys().hasAll(['id', 'ownerId', 'sender', 'text', 'createdAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'sender', 'text', 'createdAt', 'actionUrl', 'imageThumb', 'sources'])
+        && data.keys().hasOnly(['id', 'ownerId', 'sender', 'text', 'createdAt', 'actionUrl', 'imageThumb', 'sources', 'attachmentName', 'cards', 'isPinned'])
         && isValidId(data.id)
         && data.id == messageId
         && isValidId(data.ownerId)
@@ -78,7 +102,10 @@ service cloud.firestore {
         && data.createdAt is timestamp
         && (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 1000))
         && (!('imageThumb' in data) || (data.imageThumb is string && data.imageThumb.size() <= 60000))
-        && (!('sources' in data) || isValidSourceList(data.sources));
+        && (!('sources' in data) || isValidSourceList(data.sources))
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200))
+        && (!('cards' in data) || isValidCardList(data.cards))
+        && (!('isPinned' in data) || data.isPinned is bool);
     }
 
     function isValidMemoryItem(data, userId, memoryId) {
@@ -123,7 +150,17 @@ service cloud.firestore {
           && isValidConversationMessage(incoming(), userId, messageId)
           && incoming().createdAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId));
-        allow update: if false;
+        allow update: if isValidId(userId)
+          && isValidId(messageId)
+          && isOwner(userId)
+          && isValidConversationMessage(incoming(), userId, messageId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isPinned'])
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().sender == existing().sender
+          && incoming().text == existing().text
+          && incoming().createdAt == existing().createdAt
+          && exists(/databases/$(database)/documents/users/$(userId));
         allow delete: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
       }
 

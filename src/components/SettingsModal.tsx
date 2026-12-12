@@ -1,7 +1,18 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { X } from "lucide-react";
-import type { AppSettings, MoodIntensity } from "../types";
+import { Bell, X } from "lucide-react";
+import type {
+  AppSettings,
+  LanguageMode,
+  MoodIntensity,
+  VoiceName,
+} from "../types";
+import {
+  getNotificationPermission,
+  requestNotificationPermission,
+  type NotificationPermissionState,
+} from "../utils/notificationUtils";
+import PWAInstallButton from "./PWAInstallButton";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -22,20 +33,43 @@ const MOOD_OPTIONS: { label: string; value: MoodIntensity }[] = [
   { label: "Full Drama", value: "dramatic" },
 ];
 
+const VOICE_OPTIONS: { label: string; value: VoiceName }[] = [
+  { label: "Kore", value: "Kore" },
+  { label: "Zephyr", value: "Zephyr" },
+  { label: "Puck", value: "Puck" },
+  { label: "Charon", value: "Charon" },
+  { label: "Fenrir", value: "Fenrir" },
+];
+
+const LANGUAGE_OPTIONS: { label: string; value: LanguageMode }[] = [
+  { label: "বাংলা (Pure)", value: "bengali" },
+  { label: "Banglish", value: "banglish" },
+  { label: "English", value: "english" },
+];
+
 export default function SettingsModal({
   isOpen,
   settings,
   onUpdate,
   onClose,
 }: SettingsModalProps) {
+  const [notifPermission, setNotifPermission] =
+    useState<NotificationPermissionState>(() => getNotificationPermission());
+
   useEffect(() => {
     if (!isOpen) return;
+    setNotifPermission(getNotificationPermission());
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
   }, [isOpen, onClose]);
+
+  const handleEnableNotifications = async () => {
+    const next = await requestNotificationPermission();
+    setNotifPermission(next);
+  };
 
   return (
     <AnimatePresence>
@@ -56,13 +90,14 @@ export default function SettingsModal({
             role="dialog"
             aria-modal="true"
             aria-label="Assistant Settings"
-            className="relative z-10 w-full max-w-md bg-[#0a0f16] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-6"
+            className="relative z-10 w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#0a0f16] border border-white/10 rounded-2xl p-6 shadow-2xl space-y-5 scrollbar-hide"
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3.5">
               <h2 className="text-lg font-semibold tracking-wide text-white">
                 Assistant Settings
               </h2>
               <button
+                type="button"
                 onClick={onClose}
                 className="p-2 rounded-lg text-white/60 hover:text-white hover:bg-white/5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
                 aria-label="Close settings"
@@ -71,7 +106,71 @@ export default function SettingsModal({
               </button>
             </div>
 
-            <div className="space-y-5">
+            <div className="space-y-4">
+              <div>
+                <div className="flex items-baseline justify-between mb-2">
+                  <label className="text-sm font-medium text-white/85">
+                    Voice Persona
+                  </label>
+                  <span className="text-xs text-white/45">
+                    Gemini voice timbre
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1 p-1 bg-white/[0.04] border border-white/10 rounded-xl">
+                  {VOICE_OPTIONS.map((opt) => {
+                    const active = settings.voiceName === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          onUpdate({ ...settings, voiceName: opt.value })
+                        }
+                        className={`py-1.5 px-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                          active
+                            ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/40"
+                            : "text-white/60 hover:text-white hover:bg-white/5 border border-transparent"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-baseline justify-between mb-2">
+                  <label className="text-sm font-medium text-white/85">
+                    Reply Language
+                  </label>
+                  <span className="text-xs text-white/45">
+                    Spoken & written style
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-white/[0.04] border border-white/10 rounded-xl">
+                  {LANGUAGE_OPTIONS.map((opt) => {
+                    const active = settings.languageMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          onUpdate({ ...settings, languageMode: opt.value })
+                        }
+                        className={`py-2 px-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                          active
+                            ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40"
+                            : "text-white/60 hover:text-white hover:bg-white/5 border border-transparent"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div>
                 <div className="flex items-baseline justify-between mb-2">
                   <label className="text-sm font-medium text-white/85">
@@ -166,6 +265,38 @@ export default function SettingsModal({
                   />
                 </button>
               </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <div>
+                  <p className="text-sm font-medium text-white/85">
+                    Native Timer Alerts
+                  </p>
+                  <p className="text-xs text-white/45">
+                    Background browser notifications when timers end
+                  </p>
+                </div>
+                {notifPermission === "granted" ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
+                    <Bell size={12} />
+                    <span>Enabled</span>
+                  </span>
+                ) : notifPermission === "unsupported" ? (
+                  <span className="text-xs text-white/40">Unsupported</span>
+                ) : notifPermission === "denied" ? (
+                  <span className="text-xs text-amber-300/80">Blocked in browser</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleEnableNotifications}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-xs font-medium text-cyan-200 transition-colors"
+                  >
+                    <Bell size={12} />
+                    <span>Enable</span>
+                  </button>
+                )}
+              </div>
+
+              <PWAInstallButton />
             </div>
 
             <div className="pt-3 border-t border-white/10 text-xs text-white/45 flex items-center justify-between">
