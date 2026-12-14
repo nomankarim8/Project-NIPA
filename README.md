@@ -48,11 +48,6 @@ Rather than being only a chat window, Nipa can return structured cards and perfo
 
 ## Showcase
 
-<div align="center">
-  <img src="docs/images/project-nipa-banner.svg" width="100%" alt="Abstract navy and emerald voice-wave artwork for Project NIPA" />
-  <sub>Project identity artwork — a decorative illustration, not a product capture.</sub>
-</div>
-
 No application screenshots are currently included in the repository. To add real previews later:
 
 1. Start the app using `npm run dev` and capture the actual idle HUD at desktop width.
@@ -91,7 +86,7 @@ The application itself has a near-black HUD with cyan and violet accents. The RE
 | Gemini conversation, transcription, and generated speech | A server-side `GEMINI_API_KEY`. |
 | Google sign-in and cloud sync | A configured Firebase web app, enabled Google provider, Firestore, and deployed rules. |
 | Calendar, Gmail, and Tasks | Google sign-in and the requested Google Workspace OAuth scopes. |
-| Maps search and interactive maps | Google Maps APIs and appropriately restricted API keys. Maps previews are optional; the core assistant can run without an interactive map key. |
+| Places and travel | Gemini Maps grounding can provide place results with the Gemini key. Google Maps Platform credentials enable the Places/Routes REST path and embedded interactive map; restrict keys to their required APIs and origins. |
 | Camera, microphone, location, notifications, and install prompts | Browser support and user-granted permissions; secure context is generally required outside localhost. |
 
 ### Roadmap status
@@ -147,7 +142,7 @@ flowchart LR
     U[User] -->|voice, text, image, document| B[React HUD / PWA]
     B -->|/api/chat/stream, /api/transcribe, /api/tts*| S[Express server]
     S -->|generation, speech, transcription| G[Google Gemini API]
-    S -->|Places lookup, when configured| M[Google Maps Platform]
+    S -->|Places and routes REST path, when configured| M[Google Maps Platform]
     B -->|Google sign-in and owner-scoped data| F[Firebase Auth + Firestore]
     B -->|OAuth-authorized requests| W[Calendar, Gmail, Tasks APIs]
     B -->|local history, settings, timers| L[Browser localStorage]
@@ -237,7 +232,7 @@ Project-NIPA/
 
 - Node.js with npm (Node 22 or newer is recommended for the declared `npm start` script).
 - A Google Gemini API key for assistant, speech, and transcription endpoints.
-- Optional: a Firebase project for Google sign-in and cloud data; Google Maps Platform credentials for Maps features.
+- Optional: a Firebase project for Google sign-in and cloud data; Google Maps Platform credentials for REST-based Places/Routes and embedded maps.
 
 ### Install and configure
 
@@ -253,7 +248,7 @@ Edit `.env` and replace the example Gemini value with your own key. Do not commi
 ```dotenv
 GEMINI_API_KEY="replace-with-your-own-key"
 APP_URL="https://your-deployment.example"
-# Optional: enable Maps Platform Places lookups and the interactive map.
+# Optional: enable Maps Platform Places/Routes REST lookups and the interactive map.
 # GOOGLE_MAPS_API_KEY="replace-with-a-server-restricted-key"
 # VITE_GOOGLE_MAPS_API_KEY="replace-with-a-browser-restricted-key"
 ```
@@ -345,7 +340,7 @@ Use [GitHub Issues](https://github.com/nomankarim8/Project-NIPA/issues) for bug 
 
 <details>
   <summary><strong>Why is there no interactive map?</strong></summary>
-  Configure an appropriate Google Maps browser key in `VITE_GOOGLE_MAPS_API_KEY`, enable the required Maps APIs, and check referrer restrictions and billing/quota. Place and direction links may still be available without the embedded map.
+  Gemini Maps grounding can provide results using `GEMINI_API_KEY`. For the Maps Platform Places/Routes path and embedded map, configure `GOOGLE_MAPS_API_KEY` and/or `VITE_GOOGLE_MAPS_API_KEY`, enable the required APIs, and check key restrictions, billing, and quota. Place and direction links may still be available without the embedded map.
 </details>
 
 <details>
