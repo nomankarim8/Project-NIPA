@@ -31,7 +31,7 @@
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#get-started">Get started</a> &nbsp;·&nbsp;
-  <a href="#security">Security</a>
+  <a href="#security-and-privacy">Security</a>
 </p>
 
 ---
@@ -75,11 +75,13 @@ The application itself has a near-black HUD with cyan and violet accents. The RE
     <tr><td>🧾 Memory and conversation history</td><td>Conversation history, pinned messages, transcript export, and categorized memories. Records use browser storage when signed out and Firestore subscriptions when signed in.</td><td>Implemented</td></tr>
     <tr><td>🔥 Habits and journal</td><td>Habit schedules, check-ins, streak counts, and browser notifications; expense and mood journal entries with summaries and category totals.</td><td>Implemented</td></tr>
     <tr><td>⏱️ Timers and reminders</td><td>HUD countdowns can be set, paused, resumed, cancelled, and dismissed, with sound and browser notifications where permitted.</td><td>Implemented</td></tr>
-    <tr><td>📲 Installable web app</td><td>PWA manifest, install prompt, service-worker asset caching, and an offline indicator. Cached app assets and local records remain available offline; Gemini and cloud operations still need a network.</td><td>Implemented</td></tr>
+    <tr><td>📲 Installable web app</td><td>PWA manifest, install prompt, service-worker asset caching, and an offline indicator. App assets are cached; Gemini and cloud operations still need a network.</td><td>Implemented</td></tr>
   </tbody>
 </table>
 
-### Configuration-dependent capabilities
+### Partially available / configuration-dependent capabilities
+
+The capabilities below are implemented, but depend on project configuration, permissions, or connectivity; the limitations are not presented as completed offline behavior.
 
 | Capability | What is required |
 |---|---|
@@ -192,10 +194,22 @@ The app does not automatically migrate signed-out `localStorage` records into Fi
 
 ```text
 Project-NIPA/
+├── .env.example
+├── .gitignore
+├── bun.lock
 ├── docs/
 │   └── images/
 │       ├── project-nipa-banner.svg
 │       └── project-nipa-mark.svg
+├── eslint.config.mjs
+├── firebase-applet-config.json
+├── firebase-blueprint.json
+├── firestore.rules
+├── firestore.rules.test.ts
+├── index.html
+├── metadata.json
+├── package-lock.json
+├── package.json
 ├── public/
 │   ├── apple-touch-icon.png
 │   ├── icon.svg
@@ -203,27 +217,50 @@ Project-NIPA/
 │   ├── pwa-512x512.png
 │   └── pwa-maskable-512x512.png
 ├── src/
-│   ├── components/       # HUD, visualizer, drawers, settings, cards, and panels
-│   ├── hooks/            # Online-state and PWA install hooks
-│   ├── lib/              # Shared class-name utility
-│   ├── services/         # Gemini API client, Firebase data, voice, and Workspace
-│   ├── utils/            # Audio, file, image, location, notification, and snap helpers
+│   ├── components/
+│   │   ├── CameraModal.tsx
+│   │   ├── ChatDrawer.tsx
+│   │   ├── ErrorBoundary.tsx
+│   │   ├── HabitCheckInBanner.tsx
+│   │   ├── HabitsPanel.tsx
+│   │   ├── JournalPanel.tsx
+│   │   ├── MapsMiniCard.tsx
+│   │   ├── PermissionModal.tsx
+│   │   ├── PWAInstallButton.tsx
+│   │   ├── RichCard.tsx
+│   │   ├── SettingsModal.tsx
+│   │   ├── TimerHud.tsx
+│   │   ├── Visualizer.tsx
+│   │   └── WorkspaceConfirmModal.tsx
+│   ├── hooks/
+│   │   ├── useOnlineStatus.ts
+│   │   └── usePWAInstall.ts
+│   ├── lib/
+│   │   └── utils.ts
+│   ├── services/
+│   │   ├── commandService.ts
+│   │   ├── firebaseService.ts
+│   │   ├── geminiService.ts
+│   │   ├── voiceService.ts
+│   │   └── workspaceService.ts
+│   ├── utils/
+│   │   ├── audioUtils.ts
+│   │   ├── fileUtils.ts
+│   │   ├── imageUtils.ts
+│   │   ├── locationUtils.ts
+│   │   ├── notificationUtils.ts
+│   │   ├── screenCaptureUtils.ts
+│   │   └── snapDetectorUtils.ts
 │   ├── App.tsx           # Main application state and interaction flow
 │   ├── firebase.ts       # Firebase Auth, Firestore, and Google OAuth setup
 │   ├── index.css         # Tailwind import and global styles
 │   ├── main.tsx          # React entry point and error boundary
 │   └── types.ts          # Shared application types and settings
-├── .env.example          # Safe environment-variable placeholders
-├── firebase-applet-config.json # Firebase web-app configuration imported by src/firebase.ts
-├── firebase-blueprint.json      # Firestore data model blueprint
-├── firestore.rules       # Firestore authorization and payload constraints
-├── firestore.rules.test.ts # Security payload test specification
-├── index.html            # HTML entry and metadata
-├── package.json          # Dependencies and npm scripts
-├── server.ts             # Express API and Vite/production server
-├── security_spec.md      # Firestore security invariants
-├── tsconfig.json         # TypeScript configuration
-└── vite.config.ts        # Vite and PWA configuration
+├── README.md
+├── security_spec.md
+├── server.ts
+├── tsconfig.json
+└── vite.config.ts
 ```
 
 ## Get started
