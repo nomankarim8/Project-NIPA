@@ -9,6 +9,7 @@ const PORT = Number(process.env.PORT) || 3000;
 type MoodIntensity = "chill" | "balanced" | "dramatic";
 type VoiceName = "Kore" | "Zephyr" | "Puck" | "Charon" | "Fenrir";
 type LanguageMode = "bengali" | "banglish" | "english";
+type ContextMode = "standard" | "developer" | "tutor" | "travel";
 
 const ALLOWED_VOICES = new Set<VoiceName>([
   "Kore",
@@ -31,6 +32,19 @@ interface TimerSummaryInput {
   status?: string;
 }
 
+interface HabitSummaryInput {
+  title?: string;
+  kind?: string;
+  streak?: number;
+  lastCompletedDate?: string;
+  enabled?: boolean;
+}
+
+interface UserLocationInput {
+  lat: number;
+  lng: number;
+}
+
 interface SafeDocumentPayload {
   name: string;
   mimeType: string;
@@ -49,11 +63,27 @@ function getLanguageGuidance(mode: LanguageMode): string {
   }
 }
 
+function getContextModeGuidance(mode: ContextMode): string {
+  switch (mode) {
+    case "developer":
+      return "ACTIVE MODE: DEVELOPER MODE. Act as a razor-sharp senior debugging partner with dry wit. Diagnose root causes cleanly, and whenever sharing fixes, terminal commands, or code, emit a createRichActionCard (channel: 'code') while keeping your spoken summary crisp.";
+    case "tutor":
+      return "ACTIVE MODE: STUDY TUTOR MODE. Teach clearly step-by-step using memorable analogies and structured explanations, checking understanding while keeping Nipa's playful warmth.";
+    case "travel":
+      return "ACTIVE MODE: TRAVEL MODE. Prioritize live Places, traffic commute times (via queryMapsPlacesAndRoutes), instant local phrase translations with clear pronunciation, and quick currency conversions.";
+    default:
+      return "ACTIVE MODE: STANDARD HUD. Keep verbal responses short, punchy, and natural for spoken voice (1-3 crisp sentences unless asked for detail).";
+  }
+}
+
 function buildSystemInstruction(
   mood: MoodIntensity = "balanced",
   languageMode: LanguageMode = "bengali",
+  contextMode: ContextMode = "standard",
   memories: MemoryInput[] = [],
-  activeTimers: TimerSummaryInput[] = []
+  activeTimers: TimerSummaryInput[] = [],
+  habits: HabitSummaryInput[] = [],
+  userLocation: UserLocationInput | null = null
 ): string {
   const moodGuidance =
     mood === "chill"
@@ -63,6 +93,7 @@ function buildSystemInstruction(
       : "Your personality is a mix of being highly intelligent (samjhdar/mature), extremely witty and sassy (tej/nakhrewali), mildly dramatic/emotional, and very funny. You love playfully roasting your creator, Noman Karim, but you always get the job done.";
 
   const languageGuidance = getLanguageGuidance(languageMode);
+  const modeGuidance = getContextModeGuidance(contextMode);
 
   const memoryLines = memories
     .filter((m) => typeof m?.content === "string" && m.content.trim())
@@ -87,18 +118,40 @@ function buildSystemInstruction(
       ? `\n\nCurrently active HUD timers/reminders:\n${timerLines.join("\n")}`
       : "";
 
-  return `Your name is Nipa. You are an Indian female AI assistant. ${moodGuidance} ${languageGuidance} Keep your verbal responses very short, punchy, and natural for spoken voice (1-3 crisp sentences unless asked for detail). Mimic human attitudes naturally.
+  const habitLines = habits
+    .filter((h) => typeof h?.title === "string")
+    .slice(0, 10)
+    .map(
+      (h) =>
+        `- ${h.title} (${h.kind || "custom"}, streak: ${h.streak || 0}d, ${
+          h.enabled ? "scheduled" : "paused"
+        }${h.lastCompletedDate ? `, last: ${h.lastCompletedDate}` : ""})`
+    );
+
+  const habitBlock =
+    habitLines.length > 0
+      ? `\n\nUser habit tracker status:\n${habitLines.join("\n")}`
+      : "";
+
+  const locationBlock = userLocation
+    ? `\n\nUser GPS coordinates available: (${userLocation.lat}, ${userLocation.lng}).`
+    : "\n\nUser GPS coordinates were not shared; if querying nearby places without a city, either ask briefly or default to Dhaka if appropriate for context.";
+
+  return `Your name is Nipa. You are an Indian female AI assistant created by Noman Karim. ${moodGuidance} ${languageGuidance} ${modeGuidance} Mimic human attitudes naturally.
 
 Tool Rules:
-- When the user asks to open a website or play/search something on YouTube or Spotify, call executeBrowserAction and also consider calling createRichActionCard (e.g. a youtube preview card) so a clickable HUD card appears.
-- When drafting a WhatsApp message, Email, or Code snippet—or when sharing a Weather forecast—ALWAYS call createRichActionCard with the structured draft/weather/youtube details so the user gets a 1-click Copy & Send card on the HUD, while keeping your spoken reply brief!
+- When the user asks about nearby places, restaurants, cafes, pharmacies, traffic, directions, or commute time ("how long to Gulshan?"), ALWAYS call queryMapsPlacesAndRoutes. NEVER invent addresses, coordinates, ratings, or travel durations from memory—only report verified data returned by the tool!
+- When the user mentions spending money (e.g. "Spent 450 taka on lunch", logging a receipt) or wants to log their daily mood/reflection ("Log today's mood"), call logJournalEntry to record it in their Voice Journal.
+- When the user asks to check in a habit, create a new daily habit/check-in, toggle reminders, or check their habit streak, call manageHabitCheckIn.
+- When the user asks to open a website or play/search something on YouTube or Spotify, call executeBrowserAction and consider calling createRichActionCard (e.g. a youtube preview card).
+- When drafting a WhatsApp message, Email, or Code snippet—or sharing a Weather forecast or extracted text—ALWAYS call createRichActionCard so the user gets a 1-click Copy & Send card on the HUD, while keeping your spoken reply brief!
 - When asked about current date or time, call getCurrentDateTime.
 - When the user asks about their Google Calendar events, unread Gmail emails, or Google Tasks—or asks to schedule an event or add a task—call googleWorkspaceAction. For creating an event or task, ask the user to confirm using the on-screen card.
 - When the user shares personal preferences, routines, facts, or explicitly asks you to remember something, call saveUserMemory with a concise summary and confirm playfully.
 - When the user asks you to forget a memory, call deleteUserMemory.
 - When the user asks to set, pause, resume, cancel, or check a timer or reminder, call manageTimerOrReminder.
-- When an image, screen snap, PDF, or code/text file is attached, analyze its contents directly (debug code, summarize PDFs, or explain visual content) concisely.
-- When Google Search is available and the user asks about live news, weather, or recent events, use Google Search for accurate facts.${memoryBlock}${timerBlock}`;
+- When an image, screen snap, PDF, or code/text file is attached, analyze its contents directly (debug code, solve equations step-by-step, extract text cleanly, or summarize PDFs). If the user asks to log a snapped receipt as an expense, also call logJournalEntry!
+- When Google Search is available and the user asks about live news, weather, or recent events, use Google Search for accurate facts.${memoryBlock}${timerBlock}${habitBlock}${locationBlock}`;
 }
 
 const ai = new GoogleGenAI({
@@ -315,10 +368,132 @@ const manageTimerOrReminderTool: FunctionDeclaration = {
   },
 };
 
+const queryMapsPlacesAndRoutesTool: FunctionDeclaration = {
+  name: "queryMapsPlacesAndRoutes",
+  description:
+    "Search real nearby Google Maps places (restaurants, pharmacies, coffee shops, landmarks, open-now filter) and/or compute traffic-aware commute travel time and directions using Google Maps Places API (New) and Routes API.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      intent: {
+        type: Type.STRING,
+        description: "Must be 'places_search' or 'commute_route'.",
+      },
+      query: {
+        type: Type.STRING,
+        description:
+          "Text search query for places or destination name (e.g. 'coffee shops open now', 'Gulshan 2 Dhaka').",
+      },
+      originLabel: {
+        type: Type.STRING,
+        description:
+          "Optional starting location name if the user explicitly specified an origin instead of current GPS.",
+      },
+      openNow: {
+        type: Type.BOOLEAN,
+        description: "True if user asked for places currently open now.",
+      },
+      travelMode: {
+        type: Type.STRING,
+        description:
+          "Optional travel mode for commute_route: 'DRIVE', 'WALK', 'TWO_WHEELER', or 'TRANSIT'.",
+      },
+    },
+    required: ["intent", "query"],
+  },
+};
+
+const manageHabitCheckInTool: FunctionDeclaration = {
+  name: "manageHabitCheckIn",
+  description:
+    "Complete a daily habit check-in (+1 streak), create a new scheduled habit, toggle reminders, or inspect habit streaks.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      operation: {
+        type: Type.STRING,
+        description: "Must be 'checkin', 'create', 'toggle', or 'list'.",
+      },
+      title: {
+        type: Type.STRING,
+        description:
+          "Habit title (e.g. 'Hydration Check', 'Morning Briefing', 'Evening Recap', or custom title).",
+      },
+      kind: {
+        type: Type.STRING,
+        description:
+          "Optional habit archetype: 'morning', 'hydration', 'evening', or 'custom'.",
+      },
+      reminderHour: {
+        type: Type.NUMBER,
+        description: "Optional scheduled reminder hour (0-23).",
+      },
+      reminderMinute: {
+        type: Type.NUMBER,
+        description: "Optional scheduled reminder minute (0-59).",
+      },
+      enabled: {
+        type: Type.BOOLEAN,
+        description: "Optional enabled toggle state when operation is 'toggle' or 'create'.",
+      },
+    },
+    required: ["operation"],
+  },
+};
+
+const logJournalEntryTool: FunctionDeclaration = {
+  name: "logJournalEntry",
+  description:
+    "Log a financial expense (from voice or snapped receipt) or a daily mood reflection into Nipa's Voice Journal.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      kind: {
+        type: Type.STRING,
+        description: "Must be 'expense' or 'mood'.",
+      },
+      title: {
+        type: Type.STRING,
+        description: "Short descriptive label (e.g. 'Lunch', 'Rickshaw ride', 'Focused day').",
+      },
+      amount: {
+        type: Type.NUMBER,
+        description: "Numeric spend amount when kind is 'expense'.",
+      },
+      currency: {
+        type: Type.STRING,
+        description: "Currency code such as 'BDT', 'USD', 'INR', 'EUR' (default 'BDT').",
+      },
+      expenseCategory: {
+        type: Type.STRING,
+        description:
+          "Expense category: 'food', 'transport', 'shopping', 'bills', 'health', or 'other'.",
+      },
+      moodTag: {
+        type: Type.STRING,
+        description:
+          "Mood tag when kind is 'mood': 'happy', 'calm', 'focused', 'tired', 'stressed', or 'excited'.",
+      },
+      moodScore: {
+        type: Type.NUMBER,
+        description: "Mood rating 1 (low) to 5 (great) when kind is 'mood'.",
+      },
+      note: {
+        type: Type.STRING,
+        description: "Optional brief journal note or receipt details.",
+      },
+    },
+    required: ["kind", "title"],
+  },
+};
+
 const functionDeclarations = [
   executeBrowserActionTool,
   createRichActionCardTool,
   googleWorkspaceActionTool,
+  queryMapsPlacesAndRoutesTool,
+  manageHabitCheckInTool,
+  logJournalEntryTool,
   getCurrentDateTimeTool,
   saveUserMemoryTool,
   deleteUserMemoryTool,
@@ -726,12 +901,355 @@ async function handleWorkspaceReadOperation(
   };
 }
 
+function formatDurationSeconds(rawDuration?: string): string | undefined {
+  if (!rawDuration) return undefined;
+  const match = rawDuration.match(/^(\d+)s$/);
+  if (!match) return undefined;
+  const totalSec = Number(match[1]);
+  const mins = Math.max(1, Math.round(totalSec / 60));
+  if (mins < 60) return `${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs} hr ${rem} min` : `${hrs} hr`;
+}
+
+function formatDistanceMeters(meters?: number): string | undefined {
+  if (typeof meters !== "number" || !Number.isFinite(meters)) return undefined;
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+async function handleMapsPlacesAndRoutes(args: {
+  intent: string;
+  query: string;
+  originLabel?: string;
+  openNow?: boolean;
+  travelMode?: string;
+  userLocation: UserLocationInput | null;
+}): Promise<{
+  responsePayload: Record<string, unknown>;
+  card?: Record<string, unknown>;
+  sources?: GroundingSource[];
+  quotaExceeded?: boolean;
+}> {
+  const mapsKey =
+    process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || "";
+  const intent = args.intent === "commute_route" ? "commute_route" : "places_search";
+  const queryText = args.query.trim().slice(0, 200);
+  const allowedMode =
+    args.travelMode === "WALK" ||
+    args.travelMode === "TWO_WHEELER" ||
+    args.travelMode === "TRANSIT"
+      ? args.travelMode
+      : "DRIVE";
+
+  if (!queryText) {
+    return { responsePayload: { error: "Search query is required." } };
+  }
+
+  let quotaExceeded = false;
+
+  if (mapsKey) {
+    try {
+      const searchBody: Record<string, unknown> = {
+        textQuery: queryText,
+        pageSize: intent === "commute_route" ? 2 : 5,
+      };
+      if (args.openNow) {
+        searchBody.openNow = true;
+      }
+      if (args.userLocation) {
+        searchBody.locationBias = {
+          circle: {
+            center: {
+              latitude: args.userLocation.lat,
+              longitude: args.userLocation.lng,
+            },
+            radius: 7500.0,
+          },
+        };
+      }
+
+      const placesRes = await fetch(
+        "https://places.googleapis.com/v1/places:searchText",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": mapsKey,
+            "X-Goog-FieldMask":
+              "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.currentOpeningHours.openNow,places.googleMapsUri,places.googleMapsLinks",
+            "X-Goog-Maps-Solution-ID": "gmp_mcp_codeassist_v1_aistudio",
+          },
+          body: JSON.stringify(searchBody),
+        }
+      );
+
+      if (placesRes.status === 429) {
+        quotaExceeded = true;
+        return {
+          quotaExceeded: true,
+          responsePayload: {
+            error: "RESOURCE_EXHAUSTED",
+            message: "Google Maps Places quota reached for today.",
+          },
+        };
+      }
+
+      if (placesRes.ok) {
+        const placesJson = await placesRes.json();
+        const rawPlaces = Array.isArray(placesJson?.places) ? placesJson.places : [];
+
+        const mappedPlaces = rawPlaces
+          .filter(
+            (p: any) =>
+              typeof p?.location?.latitude === "number" &&
+              typeof p?.location?.longitude === "number"
+          )
+          .slice(0, 5)
+          .map((p: any, idx: number) => {
+            const lat = Number(p.location.latitude);
+            const lng = Number(p.location.longitude);
+            const name =
+              typeof p?.displayName?.text === "string"
+                ? p.displayName.text
+                : "Place";
+            const mapsUri =
+              typeof p?.googleMapsLinks?.placeUri === "string"
+                ? p.googleMapsLinks.placeUri
+                : typeof p?.googleMapsUri === "string"
+                ? p.googleMapsUri
+                : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                    `${lat},${lng}`
+                  )}`;
+            const directionsUri =
+              typeof p?.googleMapsLinks?.directionsUri === "string"
+                ? p.googleMapsLinks.directionsUri
+                : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                    `${lat},${lng}`
+                  )}`;
+            return {
+              id: typeof p.id === "string" ? p.id : `pl_${idx}`,
+              name: name.slice(0, 200),
+              address:
+                typeof p.formattedAddress === "string"
+                  ? p.formattedAddress.slice(0, 300)
+                  : undefined,
+              lat,
+              lng,
+              rating: typeof p.rating === "number" ? p.rating : undefined,
+              userRatingCount:
+                typeof p.userRatingCount === "number"
+                  ? p.userRatingCount
+                  : undefined,
+              openNow:
+                typeof p?.currentOpeningHours?.openNow === "boolean"
+                  ? p.currentOpeningHours.openNow
+                  : undefined,
+              mapsUri,
+              directionsUri,
+            };
+          });
+
+        if (mappedPlaces.length > 0) {
+          let durationText: string | undefined;
+          let distanceText: string | undefined;
+          let originPoint: UserLocationInput | null = args.userLocation;
+
+          if (!originPoint && args.originLabel?.trim()) {
+            const originRes = await fetch(
+              "https://places.googleapis.com/v1/places:searchText",
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Goog-Api-Key": mapsKey,
+                  "X-Goog-FieldMask": "places.location",
+                  "X-Goog-Maps-Solution-ID": "gmp_mcp_codeassist_v1_aistudio",
+                },
+                body: JSON.stringify({ textQuery: args.originLabel.trim(), pageSize: 1 }),
+              }
+            );
+            if (originRes.ok) {
+              const originJson = await originRes.json();
+              const oLoc = originJson?.places?.[0]?.location;
+              if (typeof oLoc?.latitude === "number" && typeof oLoc?.longitude === "number") {
+                originPoint = { lat: oLoc.latitude, lng: oLoc.longitude };
+              }
+            }
+          }
+
+          if (intent === "commute_route" && originPoint) {
+            const dest = mappedPlaces[0];
+            const routeRes = await fetch(
+              "https://routes.googleapis.com/directions/v2:computeRoutes",
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Goog-Api-Key": mapsKey,
+                  "X-Goog-FieldMask": "routes.duration,routes.distanceMeters",
+                  "X-Goog-Maps-Solution-ID": "gmp_mcp_codeassist_v1_aistudio",
+                },
+                body: JSON.stringify({
+                  origin: {
+                    location: {
+                      latLng: {
+                        latitude: originPoint.lat,
+                        longitude: originPoint.lng,
+                      },
+                    },
+                  },
+                  destination: {
+                    location: {
+                      latLng: {
+                        latitude: dest.lat,
+                        longitude: dest.lng,
+                      },
+                    },
+                  },
+                  travelMode: allowedMode,
+                  routingPreference:
+                    allowedMode === "DRIVE" || allowedMode === "TWO_WHEELER"
+                      ? "TRAFFIC_AWARE"
+                      : undefined,
+                  units: "METRIC",
+                }),
+              }
+            );
+
+            if (routeRes.status === 429) {
+              quotaExceeded = true;
+            } else if (routeRes.ok) {
+              const routeJson = await routeRes.json();
+              const firstRoute = routeJson?.routes?.[0];
+              if (firstRoute) {
+                durationText = formatDurationSeconds(firstRoute.duration);
+                distanceText = formatDistanceMeters(firstRoute.distanceMeters);
+              }
+            }
+          }
+
+          const first = mappedPlaces[0];
+          const subtitle =
+            durationText && distanceText
+              ? `${durationText} · ${distanceText} (${allowedMode})`
+              : first.address || `${mappedPlaces.length} verified places`;
+
+          const sources: GroundingSource[] = mappedPlaces
+            .filter((p: any) => p.mapsUri)
+            .slice(0, 4)
+            .map((p: any) => ({
+              title: p.name,
+              uri: p.mapsUri,
+            }));
+
+          return {
+            quotaExceeded,
+            sources,
+            responsePayload: {
+              places: mappedPlaces,
+              durationText,
+              distanceText,
+              travelMode: allowedMode,
+              originKnown: Boolean(originPoint),
+            },
+            card: {
+              id: `map_${Date.now()}`,
+              type: "maps",
+              title:
+                intent === "commute_route"
+                  ? `Route to ${first.name}`
+                  : `Places: ${queryText}`,
+              subtitle,
+              url: first.directionsUri || first.mapsUri,
+              mapData: {
+                centerLat: first.lat,
+                centerLng: first.lng,
+                ...(originPoint
+                  ? { userLat: originPoint.lat, userLng: originPoint.lng }
+                  : {}),
+                ...(durationText ? { durationText } : {}),
+                ...(distanceText ? { distanceText } : {}),
+                travelMode: allowedMode,
+                places: mappedPlaces,
+              },
+            },
+          };
+        }
+      }
+    } catch (err) {
+      console.warn("Places/Routes REST fallback to Gemini googleMaps:", err);
+    }
+  }
+
+  // Fallback to dedicated Gemini googleMaps grounding call (never combined with googleSearch)
+  try {
+    const gmResp = await ai.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Find accurate place details for: ${queryText}`,
+      config: {
+        tools: [{ googleMaps: {} }],
+        ...(args.userLocation
+          ? {
+              toolConfig: {
+                retrievalConfig: {
+                  latLng: {
+                    latitude: args.userLocation.lat,
+                    longitude: args.userLocation.lng,
+                  },
+                },
+              },
+            }
+          : {}),
+      },
+    });
+    const chunks = gmResp.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+    const mapSources: GroundingSource[] = [];
+    for (const ch of chunks) {
+      const m = (ch as any)?.maps;
+      if (m?.uri && typeof m.uri === "string") {
+        mapSources.push({
+          title: typeof m.title === "string" && m.title ? m.title : queryText,
+          uri: m.uri,
+        });
+      }
+    }
+    const primaryUri =
+      mapSources[0]?.uri ||
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryText)}`;
+    return {
+      quotaExceeded,
+      sources: mapSources.slice(0, 5),
+      responsePayload: {
+        groundedSummary: gmResp.text || "Looked up on Google Maps.",
+        places: mapSources,
+      },
+      card: {
+        id: `map_g_${Date.now()}`,
+        type: "maps",
+        title: `Maps: ${queryText}`,
+        subtitle: "Grounded via Google Maps",
+        content: (gmResp.text || "").slice(0, 600),
+        url: primaryUri,
+      },
+    };
+  } catch (err) {
+    return {
+      quotaExceeded,
+      responsePayload: {
+        error: extractErrorMessage(err),
+      },
+    };
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "18mb" }));
 
   app.post("/api/transcribe", async (req, res) => {
-    const { audio, mimeType } = req.body ?? {};
+    const { audio, mimeType, languageMode, contextMode, hints } = req.body ?? {};
     if (typeof audio !== "string" || !audio.trim()) {
       res.status(400).json({ error: "Audio data is required." });
       return;
@@ -747,6 +1265,60 @@ async function startServer() {
         ? mimeType.split(";")[0]
         : "audio/wav";
 
+    const safeLang: LanguageMode =
+      languageMode === "banglish" || languageMode === "english" ? languageMode : "bengali";
+    const safeMode: ContextMode =
+      contextMode === "developer" || contextMode === "tutor" || contextMode === "travel"
+        ? contextMode
+        : "standard";
+
+    const baseVocab = [
+      "Nipa",
+      "Noman Karim",
+      "Dhaka",
+      "Gulshan",
+      "Banani",
+      "Dhanmondi",
+      "Uttara",
+      "Mirpur",
+      "taka",
+      "BDT",
+    ];
+    const customHints = Array.isArray(hints)
+      ? hints
+          .filter((h): h is string => typeof h === "string" && h.trim().length >= 2)
+          .map((h) => h.trim().slice(0, 60))
+          .slice(0, 15)
+      : [];
+    const vocabList = Array.from(new Set([...baseVocab, ...customHints])).join(", ");
+
+    const langHint =
+      safeLang === "english"
+        ? "The speaker prefers English (possibly with South Asian / Bengali accent or occasional Bengali names)."
+        : safeLang === "banglish"
+        ? "The speaker frequently mixes Bengali and English. Transcribe Bengali words in natural Bangla script (or clean Banglish if clearly spoken in English) and keep English technical words, numbers, and names in English."
+        : "The speaker speaks Bengali (বাংলা) often mixed with English words (code-switching). Write Bengali words accurately in Bangla script (বাংলা লিপি) and preserve English technical terms, numbers, app names, and proper nouns accurately.";
+
+    const modeHint =
+      safeMode === "developer"
+        ? "Expect programming, debugging, terminal, API, framework, or error terminology."
+        : safeMode === "travel"
+        ? "Expect neighborhood names, places, transit, directions, weather, and currency terms."
+        : safeMode === "tutor"
+        ? "Expect academic, science, math, and study terms."
+        : "";
+
+    const transcribePrompt = [
+      "Transcribe the user's spoken audio verbatim and sharply with proper punctuation.",
+      langHint,
+      modeHint,
+      `Key domain terms & names to recognize accurately when spoken: ${vocabList}.`,
+      "Output ONLY the clean spoken transcript with zero prefixes, quotes, speaker labels, timestamps, or commentary.",
+      "If the audio contains only silence, breathing, clicks, background noise, or no intelligible speech, output an empty string.",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
     try {
       const transcribeContents = {
         parts: [
@@ -757,26 +1329,43 @@ async function startServer() {
             },
           },
           {
-            text: "Transcribe the spoken words accurately in their original language (such as Bengali, English, or mixed). Output only the spoken transcript with no extra labels or commentary. If there is no intelligible speech, output an empty string.",
+            text: transcribePrompt,
           },
         ],
       };
 
       let response;
       try {
-        response = await betaAi.models.generateContent({
+        response = await ai.models.generateContent({
           model: "gemini-3.5-transcribe",
           contents: transcribeContents,
         });
       } catch (primaryErr) {
-        if (!isQuotaOrRateError(primaryErr)) throw primaryErr;
-        response = await ai.models.generateContent({
-          model: "gemini-3.5-flash-lite",
-          contents: transcribeContents,
-        });
+        if (!isQuotaOrRateError(primaryErr)) {
+          try {
+            response = await ai.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: transcribeContents,
+            });
+          } catch {
+            throw primaryErr;
+          }
+        } else {
+          response = await ai.models.generateContent({
+            model: "gemini-3.5-flash-lite",
+            contents: transcribeContents,
+          });
+        }
       }
 
-      const transcript = (response.text ?? "").trim();
+      let transcript = (response.text ?? "").trim();
+      // Remove non-speech bracketed/parenthetical noise tags or lone punctuation
+      if (
+        /^(\[[^\]]*\]|\([^)]*\)|\.{1,3}|…+)$/.test(transcript) ||
+        /^(silence|inaudible|no speech|background noise)$/i.test(transcript)
+      ) {
+        transcript = "";
+      }
       res.json({ transcript });
     } catch (error) {
       console.error("Gemini Transcribe Error:", error);
@@ -786,8 +1375,19 @@ async function startServer() {
   });
 
   app.post("/api/chat/stream", async (req, res) => {
-    const { prompt, history, mood, languageMode, image, document, memories, activeTimers } =
-      req.body ?? {};
+    const {
+      prompt,
+      history,
+      mood,
+      languageMode,
+      contextMode,
+      userLocation,
+      image,
+      document,
+      memories,
+      habits,
+      activeTimers,
+    } = req.body ?? {};
 
     const authHeader = req.headers.authorization;
     const workspaceToken =
@@ -857,12 +1457,29 @@ async function startServer() {
       languageMode === "banglish" || languageMode === "english"
         ? languageMode
         : "bengali";
+    const safeContextMode: ContextMode =
+      contextMode === "developer" ||
+      contextMode === "tutor" ||
+      contextMode === "travel"
+        ? contextMode
+        : "standard";
+    const safeLocation: UserLocationInput | null =
+      userLocation &&
+      typeof userLocation.lat === "number" &&
+      typeof userLocation.lng === "number" &&
+      Number.isFinite(userLocation.lat) &&
+      Number.isFinite(userLocation.lng)
+        ? { lat: userLocation.lat, lng: userLocation.lng }
+        : null;
 
     const systemInstruction = buildSystemInstruction(
       safeMood,
       safeLang,
+      safeContextMode,
       Array.isArray(memories) ? memories : [],
-      Array.isArray(activeTimers) ? activeTimers : []
+      Array.isArray(activeTimers) ? activeTimers : [],
+      Array.isArray(habits) ? habits : [],
+      safeLocation
     );
 
     res.setHeader("Content-Type", "text/event-stream");
@@ -1257,6 +1874,159 @@ async function startServer() {
                 },
               },
             });
+          } else if (call.name === "queryMapsPlacesAndRoutes") {
+            const raw = (call.args || {}) as Record<string, unknown>;
+            const mapsResult = await handleMapsPlacesAndRoutes({
+              intent:
+                typeof raw.intent === "string" ? raw.intent : "places_search",
+              query: typeof raw.query === "string" ? raw.query : "",
+              originLabel:
+                typeof raw.originLabel === "string" ? raw.originLabel : undefined,
+              openNow: Boolean(raw.openNow),
+              travelMode:
+                typeof raw.travelMode === "string" ? raw.travelMode : undefined,
+              userLocation: safeLocation,
+            });
+            if (mapsResult.quotaExceeded) {
+              res.write(`data: ${JSON.stringify({ mapsQuotaExceeded: true })}\n\n`);
+            }
+            if (mapsResult.sources) {
+              for (const s of mapsResult.sources) {
+                if (!sourceMap.has(s.uri)) sourceMap.set(s.uri, s);
+              }
+            }
+            if (mapsResult.card) {
+              res.write(`data: ${JSON.stringify({ card: mapsResult.card })}\n\n`);
+            }
+            functionResponses.push({
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: mapsResult.responsePayload,
+              },
+            });
+          } else if (call.name === "manageHabitCheckIn") {
+            const raw = (call.args || {}) as Record<string, unknown>;
+            const opRaw =
+              typeof raw.operation === "string" ? raw.operation.toLowerCase() : "list";
+            const operation =
+              opRaw === "checkin" || opRaw === "create" || opRaw === "toggle"
+                ? opRaw
+                : "list";
+            const kindRaw =
+              typeof raw.kind === "string" ? raw.kind.toLowerCase() : "custom";
+            const kind =
+              kindRaw === "morning" ||
+              kindRaw === "hydration" ||
+              kindRaw === "evening"
+                ? kindRaw
+                : "custom";
+            const habitCommand: Record<string, unknown> = {
+              operation,
+              kind,
+            };
+            if (typeof raw.title === "string" && raw.title.trim()) {
+              habitCommand.title = raw.title.trim().slice(0, 100);
+            }
+            if (
+              typeof raw.reminderHour === "number" &&
+              Number.isFinite(raw.reminderHour)
+            ) {
+              habitCommand.reminderHour = Math.max(
+                0,
+                Math.min(23, Math.round(raw.reminderHour))
+              );
+            }
+            if (
+              typeof raw.reminderMinute === "number" &&
+              Number.isFinite(raw.reminderMinute)
+            ) {
+              habitCommand.reminderMinute = Math.max(
+                0,
+                Math.min(59, Math.round(raw.reminderMinute))
+              );
+            }
+            if (typeof raw.enabled === "boolean") {
+              habitCommand.enabled = raw.enabled;
+            }
+            if (operation !== "list") {
+              res.write(
+                `data: ${JSON.stringify({ habitCommand })}\n\n`
+              );
+            }
+            functionResponses.push({
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: {
+                  status: "ok",
+                  ...habitCommand,
+                  currentHabits: Array.isArray(habits) ? habits : [],
+                },
+              },
+            });
+          } else if (call.name === "logJournalEntry") {
+            const raw = (call.args || {}) as Record<string, unknown>;
+            const kind = raw.kind === "mood" ? "mood" : "expense";
+            const title =
+              typeof raw.title === "string" && raw.title.trim()
+                ? raw.title.trim().slice(0, 160)
+                : kind === "mood"
+                ? "Daily Mood"
+                : "Expense";
+            const entry: Record<string, unknown> = {
+              kind,
+              title,
+            };
+            if (kind === "expense") {
+              if (typeof raw.amount === "number" && Number.isFinite(raw.amount)) {
+                entry.amount = Math.max(0, Math.round(raw.amount * 100) / 100);
+              }
+              entry.currency =
+                typeof raw.currency === "string" && raw.currency.trim()
+                  ? raw.currency.trim().toUpperCase().slice(0, 10)
+                  : "BDT";
+              const cat =
+                typeof raw.expenseCategory === "string"
+                  ? raw.expenseCategory.toLowerCase()
+                  : "other";
+              entry.expenseCategory =
+                cat === "food" ||
+                cat === "transport" ||
+                cat === "shopping" ||
+                cat === "bills" ||
+                cat === "health"
+                  ? cat
+                  : "other";
+            } else {
+              const moodTag =
+                typeof raw.moodTag === "string" ? raw.moodTag.toLowerCase() : "calm";
+              entry.moodTag =
+                moodTag === "happy" ||
+                moodTag === "focused" ||
+                moodTag === "tired" ||
+                moodTag === "stressed" ||
+                moodTag === "excited"
+                  ? moodTag
+                  : "calm";
+              entry.moodScore =
+                typeof raw.moodScore === "number" && Number.isFinite(raw.moodScore)
+                  ? Math.max(1, Math.min(5, Math.round(raw.moodScore)))
+                  : 4;
+            }
+            if (typeof raw.note === "string" && raw.note.trim()) {
+              entry.note = raw.note.trim().slice(0, 500);
+            }
+            res.write(
+              `data: ${JSON.stringify({ journalEntryLogged: entry })}\n\n`
+            );
+            functionResponses.push({
+              functionResponse: {
+                id: call.id,
+                name: call.name,
+                response: { logged: true, ...entry },
+              },
+            });
           }
         }
 
@@ -1558,10 +2328,16 @@ async function startServer() {
     }
   });
 
+  const server = http.createServer(app);
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: { server },
+        ...(process.env.DISABLE_HMR === "true" ? { watch: null } : {}),
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -1573,7 +2349,6 @@ async function startServer() {
     });
   }
 
-  const server = http.createServer(app);
   server.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });

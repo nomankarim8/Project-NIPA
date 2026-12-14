@@ -3,13 +3,18 @@ import type {
   AttachedDocument,
   AttachedImage,
   ChatMessage,
+  ContextMode,
   GroundingSource,
+  HabitCommand,
+  HabitItem,
+  JournalEntry,
   LanguageMode,
   MemoryCategory,
   MemoryItem,
   MoodIntensity,
   PendingWorkspaceAction,
   TimerCommand,
+  UserLocation,
   VoiceName,
 } from "../types";
 
@@ -22,10 +27,13 @@ export interface StreamResponseOptions {
   history: ChatMessage[];
   mood: MoodIntensity;
   languageMode: LanguageMode;
+  contextMode?: ContextMode;
+  userLocation?: UserLocation | null;
   workspaceToken?: string | null;
   image?: AttachedImage | null;
   document?: AttachedDocument | null;
   memories?: MemoryItem[];
+  habits?: HabitItem[];
   activeTimers?: { label: string; kind: string; remainingSeconds: number; status: string }[];
   onChunk?: (deltaText: string, fullText: string) => void;
   onAction?: (action: { url: string; actionType: string; query: string }) => void;
@@ -35,6 +43,9 @@ export interface StreamResponseOptions {
   onMemorySaved?: (memory: { content: string; category: MemoryCategory }) => void;
   onMemoryDeleted?: (keyword: string) => void;
   onTimerCommand?: (command: TimerCommand) => void;
+  onHabitCommand?: (command: HabitCommand) => void;
+  onJournalLogged?: (entry: Omit<JournalEntry, "id" | "createdAt">) => void;
+  onMapsQuotaExceeded?: () => void;
   signal?: AbortSignal;
 }
 
@@ -50,10 +61,13 @@ export async function streamNipaResponse({
   history,
   mood,
   languageMode,
+  contextMode = "standard",
+  userLocation,
   workspaceToken,
   image,
   document,
   memories,
+  habits,
   activeTimers,
   onChunk,
   onAction,
@@ -63,6 +77,9 @@ export async function streamNipaResponse({
   onMemorySaved,
   onMemoryDeleted,
   onTimerCommand,
+  onHabitCommand,
+  onJournalLogged,
+  onMapsQuotaExceeded,
   signal,
 }: StreamResponseOptions): Promise<StreamResponseResult> {
   const headers: Record<string, string> = {
@@ -79,6 +96,10 @@ export async function streamNipaResponse({
       prompt,
       mood,
       languageMode,
+      contextMode,
+      userLocation: userLocation
+        ? { lat: userLocation.lat, lng: userLocation.lng }
+        : undefined,
       image: image ? { data: image.data, mimeType: image.mimeType } : undefined,
       document: document
         ? {
@@ -91,6 +112,13 @@ export async function streamNipaResponse({
       memories: memories?.slice(0, 25).map((m) => ({
         content: m.content,
         category: m.category,
+      })),
+      habits: habits?.slice(0, 12).map((h) => ({
+        title: h.title,
+        kind: h.kind,
+        streak: h.streak,
+        lastCompletedDate: h.lastCompletedDate,
+        enabled: h.enabled,
       })),
       activeTimers,
       history: history.map((m) => ({ sender: m.sender, text: m.text })),
@@ -145,6 +173,9 @@ export async function streamNipaResponse({
           memorySaved?: { content: string; category: MemoryCategory };
           memoryDeleted?: { keyword: string };
           timerCommand?: TimerCommand;
+          habitCommand?: HabitCommand;
+          journalEntryLogged?: Omit<JournalEntry, "id" | "createdAt">;
+          mapsQuotaExceeded?: boolean;
           done?: boolean;
           error?: string;
         };
@@ -156,6 +187,9 @@ export async function streamNipaResponse({
 
         if (payload.error) {
           throw new Error(payload.error);
+        }
+        if (payload.mapsQuotaExceeded) {
+          onMapsQuotaExceeded?.();
         }
         if (payload.action?.url) {
           actionUrl = payload.action.url;
@@ -180,6 +214,12 @@ export async function streamNipaResponse({
         }
         if (payload.timerCommand?.operation) {
           onTimerCommand?.(payload.timerCommand);
+        }
+        if (payload.habitCommand?.operation) {
+          onHabitCommand?.(payload.habitCommand);
+        }
+        if (payload.journalEntryLogged?.title) {
+          onJournalLogged?.(payload.journalEntryLogged);
         }
         if (payload.text) {
           fullText += payload.text;
@@ -315,12 +355,23 @@ export async function getNipaAudio(
 
 export async function transcribeAudio(
   audioBase64: string,
-  mimeType = "audio/wav"
+  mimeType = "audio/wav",
+  options?: {
+    languageMode?: LanguageMode;
+    contextMode?: ContextMode;
+    hints?: string[];
+  }
 ): Promise<string> {
   const response = await fetch("/api/transcribe", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ audio: audioBase64, mimeType }),
+    body: JSON.stringify({
+      audio: audioBase64,
+      mimeType,
+      languageMode: options?.languageMode,
+      contextMode: options?.contextMode,
+      hints: options?.hints?.slice(0, 20),
+    }),
   });
 
   if (!response.ok) {

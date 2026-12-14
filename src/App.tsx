@@ -19,7 +19,9 @@ import {
   Settings,
   ExternalLink,
   Camera,
+  Clipboard,
   FileText,
+  MapPin,
   Monitor,
   Paperclip,
   WifiOff,
@@ -28,6 +30,7 @@ import {
   Timer,
   LogIn,
   LogOut,
+  AlertTriangle,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { onAuthStateChanged, type User } from "firebase/auth";
@@ -39,13 +42,20 @@ import {
 } from "./firebase";
 import {
   clearUserMessages,
+  deleteUserHabitDoc,
+  deleteUserJournalEntryDoc,
   deleteUserMemoryDoc,
   ensureUserProfile,
+  saveUserHabit,
+  saveUserJournalEntry,
   saveUserMemory,
   saveUserMessage,
+  subscribeUserHabits,
+  subscribeUserJournal,
   subscribeUserMemories,
   subscribeUserMessages,
   toggleUserMessagePin,
+  updateUserHabit,
 } from "./services/firebaseService";
 import {
   streamNipaResponse,
@@ -64,6 +74,7 @@ import CameraModal from "./components/CameraModal";
 import TimerHud from "./components/TimerHud";
 import RichCard from "./components/RichCard";
 import WorkspaceConfirmModal from "./components/WorkspaceConfirmModal";
+import HabitCheckInBanner from "./components/HabitCheckInBanner";
 import PWAInstallButton from "./components/PWAInstallButton";
 import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import {
@@ -77,8 +88,19 @@ import {
 import { processDroppedOrPickedFile } from "./utils/fileUtils";
 import { captureSingleScreenFrame } from "./utils/screenCaptureUtils";
 import {
+  getCachedUserLocation,
+  getGeoPermissionState,
+  requestBrowserLocation,
+} from "./utils/locationUtils";
+import {
+  classifyTextSnippet,
+  detectImageSmartHints,
+  readClipboardPayload,
+} from "./utils/snapDetectorUtils";
+import {
   getNotificationPermission,
   requestNotificationPermission,
+  sendHabitCheckInNotification,
   sendTimerFinishedNotification,
 } from "./utils/notificationUtils";
 import {
@@ -89,13 +111,85 @@ import {
   type AttachedDocument,
   type AttachedImage,
   type ChatMessage,
+  type ContextMode,
   type GroundingSource,
+  type HabitCommand,
+  type HabitItem,
+  type HabitKind,
   type HudTimer,
+  type JournalEntry,
   type MemoryCategory,
   type MemoryItem,
   type PendingWorkspaceAction,
+  type SnapDetectionResult,
   type TimerCommand,
+  type UserLocation,
 } from "./types";
+
+function getLocalDateStr(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getYesterdayDateStr(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return getLocalDateStr(d);
+}
+
+function createStarterHabits(): HabitItem[] {
+  const now = Date.now();
+  return [
+    {
+      id: "hab_morning",
+      title: "Morning Briefing",
+      kind: "morning",
+      streak: 0,
+      bestStreak: 0,
+      totalCompletions: 0,
+      enabled: false,
+      reminderHour: 8,
+      reminderMinute: 30,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "hab_hydration",
+      title: "Hydration Check",
+      kind: "hydration",
+      streak: 0,
+      bestStreak: 0,
+      totalCompletions: 0,
+      enabled: true,
+      reminderHour: 14,
+      reminderMinute: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+    {
+      id: "hab_evening",
+      title: "Evening Recap",
+      kind: "evening",
+      streak: 0,
+      bestStreak: 0,
+      totalCompletions: 0,
+      enabled: false,
+      reminderHour: 21,
+      reminderMinute: 0,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+const CONTEXT_MODE_BADGES: { id: ContextMode; label: string }[] = [
+  { id: "standard", label: "Standard" },
+  { id: "developer", label: "Dev" },
+  { id: "tutor", label: "Tutor" },
+  { id: "travel", label: "Travel" },
+];
 
 const EMPTY_METRICS: AudioMetrics = {
   level: 0,
@@ -159,6 +253,68 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("nipa_memories", JSON.stringify(localMemories));
   }, [localMemories]);
+
+  const [localHabits, setLocalHabits] = useState<HabitItem[]>(() => {
+    const saved = localStorage.getItem("nipa_habits");
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as HabitItem[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    return createStarterHabits();
+  });
+  const [cloudHabits, setCloudHabits] = useState<HabitItem[]>([]);
+  const habits = user ? cloudHabits : localHabits;
+  const habitsRef = useRef(habits);
+  useEffect(() => {
+    habitsRef.current = habits;
+  }, [habits]);
+  useEffect(() => {
+    localStorage.setItem("nipa_habits", JSON.stringify(localHabits));
+  }, [localHabits]);
+
+  const [localJournal, setLocalJournal] = useState<JournalEntry[]>(() => {
+    const saved = localStorage.getItem("nipa_journal");
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as JournalEntry[];
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // Ignore parse failure
+      }
+    }
+    return [];
+  });
+  const [cloudJournal, setCloudJournal] = useState<JournalEntry[]>([]);
+  const journalEntries = user ? cloudJournal : localJournal;
+  useEffect(() => {
+    localStorage.setItem("nipa_journal", JSON.stringify(localJournal));
+  }, [localJournal]);
+
+  const [userLocation, setUserLocation] = useState<UserLocation | null>(() =>
+    getCachedUserLocation()
+  );
+  const userLocationRef = useRef(userLocation);
+  useEffect(() => {
+    userLocationRef.current = userLocation;
+  }, [userLocation]);
+
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [activeHabitPrompt, setActiveHabitPrompt] = useState<HabitItem | null>(null);
+  const [snapDetection, setSnapDetection] = useState<SnapDetectionResult | null>(null);
+  const [pendingTextSnippet, setPendingTextSnippet] = useState<{
+    text: string;
+    suggestedTag?: SnapDetectionResult["suggestedTag"];
+  } | null>(null);
+  const pendingTextSnippetRef = useRef(pendingTextSnippet);
+  useEffect(() => {
+    pendingTextSnippetRef.current = pendingTextSnippet;
+  }, [pendingTextSnippet]);
+
+  const seededHabitsForUidRef = useRef<string | null>(null);
 
   const [timers, setTimers] = useState<HudTimer[]>(() => {
     const saved = localStorage.getItem("nipa_timers");
@@ -261,6 +417,47 @@ export default function App() {
   const spaceHeldRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Google Maps Demo Key quota exceeded listener (Case A compliance)
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener("gmp-quota-exceeded", onQuotaExceeded);
+    return () => window.removeEventListener("gmp-quota-exceeded", onQuotaExceeded);
+  }, []);
+
+  // Silently prime browser geolocation only if already granted
+  useEffect(() => {
+    let active = true;
+    void getGeoPermissionState().then((state) => {
+      if (active && state === "granted") {
+        void requestBrowserLocation().then((loc) => {
+          if (active && loc) setUserLocation(loc);
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-detect QR codes & hints whenever a visual snap is attached
+  useEffect(() => {
+    if (!pendingImage) {
+      setSnapDetection(null);
+      return;
+    }
+    let cancelled = false;
+    void detectImageSmartHints(pendingImage)
+      .then((hints) => {
+        if (!cancelled) setSnapDetection(hints);
+      })
+      .catch(() => {
+        if (!cancelled) setSnapDetection(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingImage]);
+
   // Firebase Auth listener & real-time cloud sync
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
@@ -274,11 +471,15 @@ export default function App() {
     if (!authReady || !user) {
       setCloudMessages([]);
       setCloudMemories([]);
+      setCloudHabits([]);
+      setCloudJournal([]);
       return;
     }
 
     let unsubMsgs: (() => void) | undefined;
     let unsubMems: (() => void) | undefined;
+    let unsubHabits: (() => void) | undefined;
+    let unsubJournal: (() => void) | undefined;
     let cancelled = false;
 
     (async () => {
@@ -295,6 +496,25 @@ export default function App() {
           (items) => setCloudMemories(items),
           () => setErrorMessage("Could not sync Memory Vault from cloud.")
         );
+        unsubHabits = subscribeUserHabits(
+          user.uid,
+          (items) => {
+            setCloudHabits(items);
+            if (items.length === 0 && seededHabitsForUidRef.current !== user.uid) {
+              seededHabitsForUidRef.current = user.uid;
+              const starters = createStarterHabits();
+              for (const h of starters) {
+                void saveUserHabit(user.uid, h);
+              }
+            }
+          },
+          () => setErrorMessage("Could not sync Habits from cloud.")
+        );
+        unsubJournal = subscribeUserJournal(
+          user.uid,
+          (items) => setCloudJournal(items),
+          () => setErrorMessage("Could not sync Voice Journal from cloud.")
+        );
       } catch (err) {
         if (!cancelled) {
           setErrorMessage(
@@ -308,6 +528,8 @@ export default function App() {
       cancelled = true;
       unsubMsgs?.();
       unsubMems?.();
+      unsubHabits?.();
+      unsubJournal?.();
     };
   }, [authReady, user]);
 
@@ -478,6 +700,265 @@ export default function App() {
     [handleDeleteMemory]
   );
 
+  const handleCompleteHabit = useCallback(async (habitId: string) => {
+    const target = habitsRef.current.find((h) => h.id === habitId);
+    if (!target) return;
+    const today = getLocalDateStr();
+    if (target.lastCompletedDate === today) {
+      setActiveHabitPrompt((prev) => (prev?.id === habitId ? null : prev));
+      return;
+    }
+    const yesterday = getYesterdayDateStr();
+    const nextStreak =
+      target.lastCompletedDate === yesterday ? target.streak + 1 : 1;
+    const nextBest = Math.max(target.bestStreak, nextStreak);
+    const nextTotal = target.totalCompletions + 1;
+
+    setActiveHabitPrompt((prev) => (prev?.id === habitId ? null : prev));
+    playSoundEffect("ready", settingsRef.current.soundEffects);
+
+    const activeUser = userRef.current;
+    if (activeUser) {
+      try {
+        await updateUserHabit(activeUser.uid, habitId, {
+          streak: nextStreak,
+          bestStreak: nextBest,
+          totalCompletions: nextTotal,
+          lastCompletedDate: today,
+        });
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to update habit streak."
+        );
+      }
+    } else {
+      setLocalHabits((prev) =>
+        prev.map((h) =>
+          h.id === habitId
+            ? {
+                ...h,
+                streak: nextStreak,
+                bestStreak: nextBest,
+                totalCompletions: nextTotal,
+                lastCompletedDate: today,
+                updatedAt: Date.now(),
+              }
+            : h
+        )
+      );
+    }
+  }, []);
+
+  const handleToggleHabitEnabled = useCallback(
+    async (habitId: string, enabled: boolean) => {
+      const activeUser = userRef.current;
+      if (activeUser) {
+        try {
+          await updateUserHabit(activeUser.uid, habitId, { enabled });
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to toggle habit alert."
+          );
+        }
+      } else {
+        setLocalHabits((prev) =>
+          prev.map((h) =>
+            h.id === habitId ? { ...h, enabled, updatedAt: Date.now() } : h
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const handleUpdateHabitTime = useCallback(
+    async (habitId: string, hour: number, minute: number) => {
+      const activeUser = userRef.current;
+      if (activeUser) {
+        try {
+          await updateUserHabit(activeUser.uid, habitId, {
+            reminderHour: hour,
+            reminderMinute: minute,
+          });
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to update habit schedule."
+          );
+        }
+      } else {
+        setLocalHabits((prev) =>
+          prev.map((h) =>
+            h.id === habitId
+              ? {
+                  ...h,
+                  reminderHour: hour,
+                  reminderMinute: minute,
+                  updatedAt: Date.now(),
+                }
+              : h
+          )
+        );
+      }
+    },
+    []
+  );
+
+  const handleAddHabit = useCallback(
+    async (title: string, kind: HabitKind, hour: number, minute: number) => {
+      const clean = title.trim();
+      if (clean.length < 2) return;
+      const now = Date.now();
+      const habit: HabitItem = {
+        id: `hab_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        title: clean,
+        kind,
+        streak: 0,
+        bestStreak: 0,
+        totalCompletions: 0,
+        enabled: true,
+        reminderHour: hour,
+        reminderMinute: minute,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const activeUser = userRef.current;
+      if (activeUser) {
+        try {
+          await saveUserHabit(activeUser.uid, habit);
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to save habit."
+          );
+        }
+      } else {
+        setLocalHabits((prev) => [...prev, habit]);
+      }
+    },
+    []
+  );
+
+  const handleDeleteHabit = useCallback(async (habitId: string) => {
+    const activeUser = userRef.current;
+    if (activeUser) {
+      try {
+        await deleteUserHabitDoc(activeUser.uid, habitId);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to delete habit."
+        );
+      }
+    } else {
+      setLocalHabits((prev) => prev.filter((h) => h.id !== habitId));
+    }
+  }, []);
+
+  const handleHabitCommand = useCallback(
+    (cmd: HabitCommand) => {
+      const q = (cmd.title || "").toLowerCase();
+      if (cmd.operation === "checkin") {
+        const match =
+          habitsRef.current.find((h) => q && h.title.toLowerCase().includes(q)) ||
+          habitsRef.current.find((h) => cmd.kind && h.kind === cmd.kind);
+        if (match) {
+          void handleCompleteHabit(match.id);
+        }
+      } else if (cmd.operation === "create" && cmd.title) {
+        void handleAddHabit(
+          cmd.title,
+          cmd.kind || "custom",
+          cmd.reminderHour ?? 9,
+          cmd.reminderMinute ?? 0
+        );
+      } else if (cmd.operation === "toggle") {
+        const match =
+          habitsRef.current.find((h) => q && h.title.toLowerCase().includes(q)) ||
+          habitsRef.current.find((h) => cmd.kind && h.kind === cmd.kind);
+        if (match) {
+          void handleToggleHabitEnabled(
+            match.id,
+            typeof cmd.enabled === "boolean" ? cmd.enabled : !match.enabled
+          );
+        }
+      }
+    },
+    [handleAddHabit, handleCompleteHabit, handleToggleHabitEnabled]
+  );
+
+  const handleAddJournalEntry = useCallback(
+    async (entry: Omit<JournalEntry, "id" | "createdAt">) => {
+      const activeUser = userRef.current;
+      if (activeUser) {
+        try {
+          await saveUserJournalEntry(activeUser.uid, entry);
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : "Failed to save journal entry."
+          );
+        }
+      } else {
+        const now = Date.now();
+        const item: JournalEntry = {
+          ...entry,
+          id: `jnl_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          createdAt: now,
+        };
+        setLocalJournal((prev) => [item, ...prev]);
+      }
+    },
+    []
+  );
+
+  const handleDeleteJournalEntry = useCallback(async (entryId: string) => {
+    const activeUser = userRef.current;
+    if (activeUser) {
+      try {
+        await deleteUserJournalEntryDoc(activeUser.uid, entryId);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Failed to delete journal entry."
+        );
+      }
+    } else {
+      setLocalJournal((prev) => prev.filter((e) => e.id !== entryId));
+    }
+  }, []);
+
+  // Proactive Habit Check-In Scheduler
+  useEffect(() => {
+    const checkDueHabits = () => {
+      if (appStateRef.current !== "idle") return;
+      const now = new Date();
+      const today = getLocalDateStr(now);
+      const currentMinutes = now.getHours() * 60 + now.getMinutes();
+
+      let promptedMap: Record<string, string> = {};
+      try {
+        promptedMap = JSON.parse(localStorage.getItem("nipa_habit_prompted") || "{}");
+      } catch {
+        promptedMap = {};
+      }
+
+      const dueHabit = habitsRef.current.find((h) => {
+        if (!h.enabled) return false;
+        if (h.lastCompletedDate === today) return false;
+        if (promptedMap[h.id] === today) return false;
+        const targetMinutes = h.reminderHour * 60 + h.reminderMinute;
+        return currentMinutes >= targetMinutes;
+      });
+
+      if (dueHabit) {
+        promptedMap[dueHabit.id] = today;
+        localStorage.setItem("nipa_habit_prompted", JSON.stringify(promptedMap));
+        setActiveHabitPrompt(dueHabit);
+        void sendHabitCheckInNotification(dueHabit.title);
+      }
+    };
+
+    checkDueHabits();
+    const id = window.setInterval(checkDueHabits, 30000);
+    return () => window.clearInterval(id);
+  }, [habits]);
+
   const handleTimerCommand = useCallback((cmd: TimerCommand) => {
     if (cmd.operation === "set" && cmd.durationSeconds && cmd.durationSeconds > 0) {
       if (getNotificationPermission() === "default") {
@@ -565,13 +1046,22 @@ export default function App() {
     async (rawPrompt: string, explicitImage?: AttachedImage | null) => {
       const attachedImage = explicitImage ?? pendingImageRef.current;
       const attachedDoc = pendingDocumentRef.current;
-      const trimmed =
+      const snippet = pendingTextSnippetRef.current;
+
+      const basePrompt =
         rawPrompt.trim() ||
         (attachedImage
           ? "এটা কী? একটু দেখে বলো।"
           : attachedDoc
           ? `"${attachedDoc.name}" বিশ্লেষণ করে সংক্ষেপে বলো।`
+          : snippet
+          ? `এই ক্লিপবোর্ড টেক্সটটি বিশ্লেষণ করে বলো:\n\`\`\`\n${snippet.text.slice(0, 6000)}\n\`\`\``
           : "");
+
+      const trimmed =
+        snippet && rawPrompt.trim()
+          ? `${rawPrompt.trim()}\n\n[Clipboard context]\n${snippet.text.slice(0, 6000)}`
+          : basePrompt;
 
       if (!trimmed && !attachedImage && !attachedDoc) {
         setAppState("idle");
@@ -584,6 +1074,9 @@ export default function App() {
       if (attachedDoc) {
         setPendingDocument(null);
       }
+      if (snippet) {
+        setPendingTextSnippet(null);
+      }
 
       clearCaptionTimer();
       setErrorMessage(null);
@@ -593,7 +1086,7 @@ export default function App() {
           .toString(36)
           .slice(2, 6)}`,
         sender: "user",
-        text: trimmed,
+        text: rawPrompt.trim() || basePrompt,
         timestamp: Date.now(),
         imageThumb: attachedImage?.thumbUrl,
         attachmentName: attachedDoc?.name,
@@ -758,10 +1251,13 @@ export default function App() {
           history: updatedHistory,
           mood: currentSettings.mood,
           languageMode: currentSettings.languageMode,
+          contextMode: currentSettings.contextMode,
+          userLocation: userLocationRef.current,
           workspaceToken: getWorkspaceAccessToken(),
           image: attachedImage,
           document: attachedDoc,
           memories: memoriesRef.current,
+          habits: habitsRef.current,
           activeTimers: activeTimersSummary,
           signal: abortController.signal,
           onAction: (action) => {
@@ -793,6 +1289,15 @@ export default function App() {
           },
           onTimerCommand: (cmd) => {
             handleTimerCommand(cmd);
+          },
+          onHabitCommand: (cmd) => {
+            handleHabitCommand(cmd);
+          },
+          onJournalLogged: (entry) => {
+            void handleAddJournalEntry(entry);
+          },
+          onMapsQuotaExceeded: () => {
+            setMapsQuotaExceeded(true);
           },
           onChunk: (delta, fullText) => {
             setLiveCaption((prev) => ({
@@ -827,7 +1332,7 @@ export default function App() {
         await persistMessage(nipaMessage);
 
         setLiveCaption({
-          userText: trimmed,
+          userText: rawPrompt.trim() || basePrompt,
           nipaText: result.text,
           imageThumb: attachedImage?.thumbUrl,
           attachmentName: attachedDoc?.name,
@@ -864,8 +1369,10 @@ export default function App() {
       }
     },
     [
+      handleAddJournalEntry,
       handleAddMemory,
       handleDeleteMemoryByKeyword,
+      handleHabitCommand,
       handleTimerCommand,
       persistMessage,
       scheduleCaptionFade,
@@ -940,14 +1447,35 @@ export default function App() {
         setAppState("processing");
 
         try {
-          const transcript = await transcribeAudio(wavBase64, "audio/wav");
+          const vocabHints = [
+            ...habitsRef.current.map((h) => h.title),
+            ...timersRef.current.map((t) => t.label),
+            ...memoriesRef.current.slice(0, 6).map((m) => m.content.slice(0, 45)),
+          ];
+          const transcript = await transcribeAudio(wavBase64, "audio/wav", {
+            languageMode: settingsRef.current.languageMode,
+            contextMode: settingsRef.current.contextMode,
+            hints: vocabHints,
+          });
           if (
             !transcript &&
             !pendingImageRef.current &&
-            !pendingDocumentRef.current
+            !pendingDocumentRef.current &&
+            !pendingTextSnippetRef.current
           ) {
             setAppState("idle");
             return;
+          }
+          if (transcript) {
+            setLiveCaption({
+              userText: transcript,
+              nipaText: "",
+              imageThumb: pendingImageRef.current?.thumbUrl,
+              attachmentName: pendingDocumentRef.current?.name,
+              cards: [],
+              sources: [],
+              visible: true,
+            });
           }
           await handleUserPrompt(transcript);
         } catch (err) {
@@ -1087,7 +1615,10 @@ export default function App() {
 
   const handleTextSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if ((!textInput.trim() && !pendingImage && !pendingDocument) || appState !== "idle") {
+    if (
+      (!textInput.trim() && !pendingImage && !pendingDocument && !pendingTextSnippet) ||
+      appState !== "idle"
+    ) {
       return;
     }
 
@@ -1098,21 +1629,111 @@ export default function App() {
     handleUserPrompt(prompt);
   };
 
-  const attachProcessedFile = async (file: File) => {
-    try {
-      const processed = await processDroppedOrPickedFile(file);
-      if (processed.kind === "image") {
-        setPendingImage(processed.image);
-        setPendingDocument(null);
-      } else {
-        setPendingDocument(processed.document);
-        setPendingImage(null);
+  const attachProcessedFile = useCallback(
+    async (file: File) => {
+      try {
+        const processed = await processDroppedOrPickedFile(file);
+        if (processed.kind === "image") {
+          setPendingImage(processed.image);
+          setPendingDocument(null);
+          setPendingTextSnippet(null);
+        } else {
+          setPendingDocument(processed.document);
+          setPendingImage(null);
+          setPendingTextSnippet(null);
+        }
+        playSoundEffect("ready", settingsRef.current.soundEffects);
+        setErrorMessage(null);
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : "Could not attach the selected file."
+        );
       }
-      playSoundEffect("ready", settings.soundEffects);
+    },
+    []
+  );
+
+  // Global clipboard paste support (images or text snippets when idle)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (appStateRef.current !== "idle") return;
+      if (
+        showTextInput ||
+        showSettingsModal ||
+        showHistoryDrawer ||
+        showPermissionModal ||
+        showCameraModal ||
+        Boolean(pendingWorkspaceAction)
+      ) {
+        return;
+      }
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (const item of Array.from(items)) {
+          if (item.kind === "file" && item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void attachProcessedFile(file);
+              return;
+            }
+          }
+        }
+      }
+
+      const txt = e.clipboardData?.getData("text/plain")?.trim();
+      if (txt && txt.length >= 3) {
+        e.preventDefault();
+        setPendingImage(null);
+        setPendingDocument(null);
+        setPendingTextSnippet({
+          text: txt.slice(0, 12000),
+          suggestedTag: classifyTextSnippet(txt),
+        });
+        playSoundEffect("ready", settingsRef.current.soundEffects);
+      }
+    };
+
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [
+    attachProcessedFile,
+    pendingWorkspaceAction,
+    showCameraModal,
+    showHistoryDrawer,
+    showPermissionModal,
+    showSettingsModal,
+    showTextInput,
+  ]);
+
+  const handleClipboardRead = async () => {
+    if (appState !== "idle") return;
+    try {
       setErrorMessage(null);
+      const payload = await readClipboardPayload();
+      if (!payload) {
+        setErrorMessage("Clipboard is empty. Copy an image, error trace, or text first.");
+        return;
+      }
+      if (payload.kind === "image") {
+        await attachProcessedFile(payload.file);
+      } else {
+        setPendingImage(null);
+        setPendingDocument(null);
+        setPendingTextSnippet({
+          text: payload.text,
+          suggestedTag: payload.suggestedTag,
+        });
+        playSoundEffect("ready", settings.soundEffects);
+      }
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Could not attach the selected file."
+        err instanceof Error
+          ? err.message
+          : "Clipboard access denied. Try pressing Ctrl+V / Cmd+V directly."
       );
     }
   };
@@ -1152,12 +1773,50 @@ export default function App() {
       const snap = await captureSingleScreenFrame();
       setPendingImage(snap);
       setPendingDocument(null);
+      setPendingTextSnippet(null);
       playSoundEffect("ready", settings.soundEffects);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Screen capture canceled.";
       if (!msg.toLowerCase().includes("permission") && !msg.toLowerCase().includes("cancel")) {
         setErrorMessage(msg);
       }
+    }
+  };
+
+  const handleToggleGps = async () => {
+    if (userLocation) {
+      setUserLocation(null);
+      return;
+    }
+    const loc = await requestBrowserLocation();
+    if (loc) {
+      setUserLocation(loc);
+      playSoundEffect("ready", settings.soundEffects);
+    } else {
+      setErrorMessage(
+        "Location permission unavailable. You can still ask about any neighborhood or city by name."
+      );
+    }
+  };
+
+  const handleAskHabitCheckIn = (habit: HabitItem) => {
+    void handleCompleteHabit(habit.id);
+    if (habit.kind === "morning") {
+      void handleUserPrompt(
+        "গুড মর্নিং! আমার আজকের তারিখ, আবহাওয়া, রিমাইন্ডার আর দিন শুরুর একটা ছোট্ট মোটিভেশনাল ব্রিফিং দাও।"
+      );
+    } else if (habit.kind === "hydration") {
+      void handleUserPrompt(
+        "আমি মাত্র এক গ্লাস পানি খেলাম — আমার হাইড্রেশন চেক-ইনটা কনফার্ম করে একটু মজা করে উৎসাহ দাও!"
+      );
+    } else if (habit.kind === "evening") {
+      void handleUserPrompt(
+        "দিনের শেষ রিক্যাপ করে দাও — আমার অভ্যাস স্ট্রিক আর আজকের জার্নাল অনুযায়ী ছোট একটা সামারি বলো।"
+      );
+    } else {
+      void handleUserPrompt(
+        `আমি আজকের "${habit.title}" অভ্যাসটা সম্পন্ন করেছি! ছোট্ট করে কনফার্ম করো।`
+      );
     }
   };
 
@@ -1195,7 +1854,7 @@ export default function App() {
     resetNipaSession();
   };
 
-  const hasAttachment = Boolean(pendingImage || pendingDocument);
+  const hasAttachment = Boolean(pendingImage || pendingDocument || pendingTextSnippet);
 
   return (
     <div
@@ -1233,6 +1892,7 @@ export default function App() {
         onCapture={(img) => {
           setPendingImage(img);
           setPendingDocument(null);
+          setPendingTextSnippet(null);
           playSoundEffect("ready", settings.soundEffects);
         }}
         onUploadFallback={() => fileInputRef.current?.click()}
@@ -1249,6 +1909,8 @@ export default function App() {
         isOpen={showHistoryDrawer}
         messages={messages}
         memories={memories}
+        habits={habits}
+        journalEntries={journalEntries}
         isSignedIn={Boolean(user)}
         userDisplayName={user?.displayName || undefined}
         onClose={() => setShowHistoryDrawer(false)}
@@ -1256,14 +1918,50 @@ export default function App() {
         onTogglePinMessage={handleTogglePinMessage}
         onAddMemory={handleAddMemory}
         onDeleteMemory={handleDeleteMemory}
+        onCompleteHabit={(id) => void handleCompleteHabit(id)}
+        onToggleHabitEnabled={(id, en) => void handleToggleHabitEnabled(id, en)}
+        onUpdateHabitTime={(id, h, m) => void handleUpdateHabitTime(id, h, m)}
+        onAddHabit={(t, k, h, m) => void handleAddHabit(t, k, h, m)}
+        onDeleteHabit={(id) => void handleDeleteHabit(id)}
+        onAddJournalEntry={(entry) => void handleAddJournalEntry(entry)}
+        onDeleteJournalEntry={(id) => void handleDeleteJournalEntry(id)}
       />
 
       <SettingsModal
         isOpen={showSettingsModal}
         settings={settings}
+        userLocation={userLocation}
         onUpdate={setSettings}
+        onLocationUpdated={setUserLocation}
         onClose={() => setShowSettingsModal(false)}
       />
+
+      {mapsQuotaExceeded && (
+        <div className="fixed top-0 left-0 right-0 z-50 bg-amber-950/95 border-b border-amber-400/50 text-amber-100 text-xs px-4 py-2 flex items-center justify-between gap-3 shadow-lg">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={14} className="text-amber-300 shrink-0" />
+            <span className="truncate">
+              Google Maps Demo Key quota exceeded or restricted. Switch to a billed Cloud API key or{" "}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline text-amber-200 hover:text-white"
+              >
+                view quota troubleshooting
+              </a>
+              .
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMapsQuotaExceeded(false)}
+            className="text-amber-200 hover:text-white text-[11px] font-medium shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <AnimatePresence>
         {!isOnline && (
@@ -1305,10 +2003,52 @@ export default function App() {
             N
           </div>
           <h1 className="text-xl font-semibold tracking-wider text-white/95">Nipa</h1>
+
+          <div
+            className="hidden md:flex items-center gap-0.5 p-0.5 ml-2 rounded-lg bg-white/[0.04] border border-white/10"
+            role="group"
+            aria-label="Context Mode"
+          >
+            {CONTEXT_MODE_BADGES.map((mode) => {
+              const active = settings.contextMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setSettings((prev) => ({ ...prev, contextMode: mode.id }))}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                    active
+                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/35"
+                      : "text-white/55 hover:text-white border border-transparent"
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton compact />
+
+          <button
+            type="button"
+            onClick={() => void handleToggleGps()}
+            className={`p-2.5 rounded-full transition-colors border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+              userLocation
+                ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-300"
+                : "bg-white/5 hover:bg-white/10 border-white/10 text-white/75"
+            }`}
+            title={
+              userLocation
+                ? "GPS active for Maps & Places (click to disable)"
+                : "Enable GPS location for nearby Places & Directions"
+            }
+            aria-label="Toggle GPS location"
+          >
+            <MapPin size={16} />
+          </button>
 
           <button
             type="button"
@@ -1339,8 +2079,8 @@ export default function App() {
             type="button"
             onClick={() => setShowHistoryDrawer(true)}
             className="p-2.5 rounded-full bg-white/5 hover:bg-white/10 transition-colors border border-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
-            title="History & Memory Vault"
-            aria-label="Open History and Memory Vault"
+            title="History, Memory, Habits & Journal"
+            aria-label="Open Assistant Hub Drawer"
           >
             <MessageSquareText size={18} className="opacity-80" />
           </button>
@@ -1369,7 +2109,15 @@ export default function App() {
         </div>
       </header>
 
-      <div className="absolute top-18 left-5 md:left-10 z-20 pointer-events-none">
+      <div className="absolute top-18 left-5 md:left-10 right-5 md:right-10 z-20 flex flex-col items-start gap-2 pointer-events-none">
+        <div className="pointer-events-auto">
+          <HabitCheckInBanner
+            habit={activeHabitPrompt}
+            onComplete={(id) => void handleCompleteHabit(id)}
+            onAskNipa={handleAskHabitCheckIn}
+            onDismiss={() => setActiveHabitPrompt(null)}
+          />
+        </div>
         <TimerHud
           timers={timers}
           onTogglePause={toggleTimerPause}
@@ -1505,53 +2253,150 @@ export default function App() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 10 }}
-              className="pointer-events-auto flex items-center gap-3 bg-[#0a1017]/95 border border-cyan-400/35 rounded-xl px-3 py-2 shadow-xl max-w-md w-full"
+              className="pointer-events-auto bg-[#0a1017]/95 border border-cyan-400/35 rounded-xl px-3 py-2.5 shadow-xl max-w-md w-full space-y-2"
             >
-              {pendingImage ? (
-                <img
-                  src={pendingImage.thumbUrl}
-                  alt="Ready to ask Nipa"
-                  className="w-11 h-11 rounded-lg object-cover border border-white/15 shrink-0"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-lg bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center shrink-0">
-                  <FileText size={20} className="text-cyan-300" />
+              <div className="flex items-center gap-3">
+                {pendingImage ? (
+                  <img
+                    src={pendingImage.thumbUrl}
+                    alt="Ready to ask Nipa"
+                    className="w-11 h-11 rounded-lg object-cover border border-white/15 shrink-0"
+                  />
+                ) : pendingDocument ? (
+                  <div className="w-11 h-11 rounded-lg bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center shrink-0">
+                    <FileText size={20} className="text-cyan-300" />
+                  </div>
+                ) : (
+                  <div className="w-11 h-11 rounded-lg bg-violet-500/15 border border-violet-400/35 flex items-center justify-center shrink-0">
+                    <Clipboard size={20} className="text-violet-300" />
+                  </div>
+                )}
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <p className="text-xs font-medium text-white truncate">
+                      {pendingDocument
+                        ? pendingDocument.name
+                        : pendingTextSnippet
+                        ? "Clipboard snippet ready"
+                        : "Visual snap ready for Nipa"}
+                    </p>
+                    {(snapDetection?.suggestedTag || pendingTextSnippet?.suggestedTag) && (
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/35 text-[10px] font-mono uppercase text-cyan-200 shrink-0">
+                        {snapDetection?.suggestedTag || pendingTextSnippet?.suggestedTag}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-white/55 truncate">
+                    {pendingDocument
+                      ? `${pendingDocument.kind === "pdf" ? "PDF Document" : "Code / Text File"} · Ask to summarize or debug`
+                      : pendingTextSnippet
+                      ? pendingTextSnippet.text.slice(0, 80)
+                      : snapDetection?.qrText
+                      ? `QR detected: ${snapDetection.qrText}`
+                      : "Choose a 1-tap action, speak, or type"}
+                  </p>
                 </div>
-              )}
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-medium text-white truncate">
-                  {pendingDocument ? pendingDocument.name : "Visual snap ready for Nipa"}
-                </p>
-                <p className="text-[11px] text-white/55 truncate">
-                  {pendingDocument
-                    ? `${pendingDocument.kind === "pdf" ? "PDF Document" : "Code / Text File"} · Ask to summarize or debug`
-                    : "Speak or type a question about this capture"}
-                </p>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUserPrompt(
+                      pendingDocument
+                        ? `"${pendingDocument.name}" বিশ্লেষণ করে সংক্ষেপে বলো।`
+                        : pendingTextSnippet
+                        ? "এই ক্লিপবোর্ড টেক্সটটি বিশ্লেষণ করে সংক্ষেপে বলো।"
+                        : "এটা কী? একটু বিস্তারিত বলো।"
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-medium whitespace-nowrap shrink-0"
+                >
+                  Analyze
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingImage(null);
+                    setPendingDocument(null);
+                    setPendingTextSnippet(null);
+                  }}
+                  className="p-1.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 shrink-0"
+                  aria-label="Remove attachment"
+                >
+                  <X size={15} />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  handleUserPrompt(
-                    pendingDocument
-                      ? `"${pendingDocument.name}" বিশ্লেষণ করে সংক্ষেপে বলো।`
-                      : "এটা কী? একটু বিস্তারিত বলো।"
-                  )
-                }
-                className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-medium whitespace-nowrap shrink-0"
-              >
-                Analyze
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPendingImage(null);
-                  setPendingDocument(null);
-                }}
-                className="p-1.5 rounded-lg text-white/55 hover:text-white hover:bg-white/10 shrink-0"
-                aria-label="Remove attachment"
-              >
-                <X size={15} />
-              </button>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/[0.07]">
+                {snapDetection?.qrUrl && (
+                  <a
+                    href={snapDetection.qrUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] text-emerald-200"
+                  >
+                    <ExternalLink size={11} />
+                    <span>Open QR Link</span>
+                  </a>
+                )}
+                {snapDetection?.qrText && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleUserPrompt(
+                        `এই ছবিতে পাওয়া QR কোড ডেটাটি পরীক্ষা করো এবং কী এটা বলো: "${snapDetection.qrText}"`
+                      )
+                    }
+                    className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/12 border border-white/10 text-[11px] text-white/85"
+                  >
+                    Inspect QR
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleUserPrompt(
+                      "এটা যদি কোনো অঙ্ক, সমীকরণ বা সমস্যা হয়, ধাপে ধাপে সহজভাবে সমাধান করে দেখাও।"
+                    )
+                  }
+                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/12 border border-white/10 text-[11px] text-white/85"
+                >
+                  Solve Step-by-Step
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleUserPrompt(
+                      "এখান থেকে সব লেখা হুবহু extract করে একটা কপি করার মতো draft কার্ডে সাজিয়ে দাও।"
+                    )
+                  }
+                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/12 border border-white/10 text-[11px] text-white/85"
+                >
+                  Extract Text
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleUserPrompt(
+                      "এটি যদি কোনো রসিদ বা খরচের হিসাব হয়, তাহলে মোট টাকা ও ক্যাটাগরি বুঝে আমার Voice Journal-এ expense হিসেবে লগ করে দাও।"
+                    )
+                  }
+                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/12 border border-white/10 text-[11px] text-white/85"
+                >
+                  Log Expense
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleUserPrompt(
+                      "এখানে থাকা error stack trace বা কোড বাগটি খুঁজে বের করে সঠিক ফিক্স কোড কার্ডে দাও।"
+                    )
+                  }
+                  className="px-2 py-1 rounded-md bg-white/[0.06] hover:bg-white/12 border border-white/10 text-[11px] text-white/85"
+                >
+                  Debug Error
+                </button>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
@@ -1572,6 +2417,8 @@ export default function App() {
                 placeholder={
                   pendingDocument
                     ? `Ask Nipa about ${pendingDocument.name}...`
+                    : pendingTextSnippet
+                    ? "Ask Nipa about this clipboard snippet..."
                     : pendingImage
                     ? "Ask Nipa about this capture..."
                     : "Type a message to Nipa..."
@@ -1604,6 +2451,22 @@ export default function App() {
             >
               <Sun size={13} className="text-amber-300" />
               <span>Daily Briefing</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  if (!userLocationRef.current) {
+                    const loc = await requestBrowserLocation();
+                    if (loc) setUserLocation(loc);
+                  }
+                  void handleUserPrompt("আমার আশেপাশে এখন খোলা আছে এমন সেরা কফি শপগুলো খুঁজে দাও।");
+                })();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/10 border border-white/10 text-xs text-white/75 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <MapPin size={13} className="text-emerald-300" />
+              <span>Nearby Cafes</span>
             </button>
             <button
               type="button"
@@ -1651,6 +2514,15 @@ export default function App() {
                 aria-label="Capture Screen Frame"
               >
                 <Monitor size={17} className="opacity-80" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleClipboardRead()}
+                className="p-3 rounded-full bg-white/5 border border-white/15 hover:bg-white/10 transition-colors shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                title="Paste or Read Clipboard (Image / Error / Receipt)"
+                aria-label="Read Clipboard"
+              >
+                <Clipboard size={17} className="opacity-80" />
               </button>
               <button
                 type="button"

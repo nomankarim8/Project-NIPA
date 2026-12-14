@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Bell, X } from "lucide-react";
+import { Bell, MapPin, X } from "lucide-react";
 import type {
   AppSettings,
+  ContextMode,
   LanguageMode,
   MoodIntensity,
+  UserLocation,
   VoiceName,
 } from "../types";
 import {
@@ -12,12 +14,18 @@ import {
   requestNotificationPermission,
   type NotificationPermissionState,
 } from "../utils/notificationUtils";
+import {
+  getGeoPermissionState,
+  requestBrowserLocation,
+} from "../utils/locationUtils";
 import PWAInstallButton from "./PWAInstallButton";
 
 interface SettingsModalProps {
   isOpen: boolean;
   settings: AppSettings;
+  userLocation: UserLocation | null;
   onUpdate: (next: AppSettings) => void;
+  onLocationUpdated: (loc: UserLocation | null) => void;
   onClose: () => void;
 }
 
@@ -31,6 +39,13 @@ const MOOD_OPTIONS: { label: string; value: MoodIntensity }[] = [
   { label: "Chill", value: "chill" },
   { label: "Balanced", value: "balanced" },
   { label: "Full Drama", value: "dramatic" },
+];
+
+const CONTEXT_MODES: { label: string; value: ContextMode }[] = [
+  { label: "Standard", value: "standard" },
+  { label: "Developer", value: "developer" },
+  { label: "Study Tutor", value: "tutor" },
+  { label: "Travel", value: "travel" },
 ];
 
 const VOICE_OPTIONS: { label: string; value: VoiceName }[] = [
@@ -50,15 +65,22 @@ const LANGUAGE_OPTIONS: { label: string; value: LanguageMode }[] = [
 export default function SettingsModal({
   isOpen,
   settings,
+  userLocation,
   onUpdate,
+  onLocationUpdated,
   onClose,
 }: SettingsModalProps) {
   const [notifPermission, setNotifPermission] =
     useState<NotificationPermissionState>(() => getNotificationPermission());
+  const [geoPermission, setGeoPermission] = useState<
+    "granted" | "prompt" | "denied" | "unsupported"
+  >("prompt");
+  const [requestingGeo, setRequestingGeo] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setNotifPermission(getNotificationPermission());
+    void getGeoPermissionState().then(setGeoPermission);
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -69,6 +91,18 @@ export default function SettingsModal({
   const handleEnableNotifications = async () => {
     const next = await requestNotificationPermission();
     setNotifPermission(next);
+  };
+
+  const handleEnableLocation = async () => {
+    setRequestingGeo(true);
+    try {
+      const loc = await requestBrowserLocation();
+      onLocationUpdated(loc);
+      const state = await getGeoPermissionState();
+      setGeoPermission(state);
+    } finally {
+      setRequestingGeo(false);
+    }
   };
 
   return (
@@ -107,6 +141,38 @@ export default function SettingsModal({
             </div>
 
             <div className="space-y-4">
+              <div>
+                <div className="flex items-baseline justify-between mb-2">
+                  <label className="text-sm font-medium text-white/85">
+                    Context Mode
+                  </label>
+                  <span className="text-xs text-white/45">
+                    Tailors reasoning & cards
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1 p-1 bg-white/[0.04] border border-white/10 rounded-xl">
+                  {CONTEXT_MODES.map((opt) => {
+                    const active = settings.contextMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          onUpdate({ ...settings, contextMode: opt.value })
+                        }
+                        className={`py-1.5 px-1 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
+                          active
+                            ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/40"
+                            : "text-white/60 hover:text-white hover:bg-white/5 border border-transparent"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div>
                 <div className="flex items-baseline justify-between mb-2">
                   <label className="text-sm font-medium text-white/85">
@@ -269,10 +335,41 @@ export default function SettingsModal({
               <div className="flex items-center justify-between pt-1">
                 <div>
                   <p className="text-sm font-medium text-white/85">
-                    Native Timer Alerts
+                    Location Access (Maps)
                   </p>
                   <p className="text-xs text-white/45">
-                    Background browser notifications when timers end
+                    Used for nearby places & live commute ETA
+                  </p>
+                </div>
+                {userLocation || geoPermission === "granted" ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
+                    <MapPin size={12} />
+                    <span>{userLocation ? "Active" : "Granted"}</span>
+                  </span>
+                ) : geoPermission === "unsupported" ? (
+                  <span className="text-xs text-white/40">Unsupported</span>
+                ) : geoPermission === "denied" ? (
+                  <span className="text-xs text-amber-300/80">Blocked in browser</span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={requestingGeo}
+                    onClick={handleEnableLocation}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-xs font-medium text-cyan-200 transition-colors"
+                  >
+                    <MapPin size={12} />
+                    <span>{requestingGeo ? "Locating..." : "Allow GPS"}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <div>
+                  <p className="text-sm font-medium text-white/85">
+                    Native Timer & Habit Alerts
+                  </p>
+                  <p className="text-xs text-white/45">
+                    Browser notifications for timers & scheduled check-ins
                   </p>
                 </div>
                 {notifPermission === "granted" ? (

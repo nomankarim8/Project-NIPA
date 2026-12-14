@@ -64,3 +64,41 @@ export async function sendTimerFinishedNotification(
     // Notification blocked or unsupported in background context
   }
 }
+
+export async function sendHabitCheckInNotification(
+  habitTitle: string
+): Promise<void> {
+  if (typeof window === "undefined" || !("Notification" in window)) return;
+  if (Notification.permission !== "granted") return;
+
+  const title = `Nipa Check-In: ${habitTitle}`;
+  const body = `নিপার রিমাইন্ডার — "${habitTitle}" সম্পন্ন করতে ভুলবেন না!`;
+
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === "function") {
+        await reg.showNotification(title, {
+          body,
+          icon: "/pwa-192x192.png",
+          badge: "/pwa-192x192.png",
+          tag: `nipa-habit-${habitTitle}`,
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fallback
+  }
+
+  try {
+    new Notification(title, {
+      body,
+      icon: "/pwa-192x192.png",
+      tag: `nipa-habit-${habitTitle}`,
+    });
+  } catch {
+    // Ignore
+  }
+}
+

@@ -105,4 +105,20 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     operation: "list",
     expectedResult: "PERMISSION_DENIED",
   },
+  {
+    id: "DD-13",
+    description: "Out-of-bounds habit reminderHour injection",
+    collectionPath: "/users/userA/habits/hab1",
+    operation: "create",
+    expectedResult: "PERMISSION_DENIED",
+    payload: { id: "hab1", ownerId: "userA", reminderHour: 99 },
+  },
+  {
+    id: "DD-14",
+    description: "Unauthorized journal entry mutation (update forbidden)",
+    collectionPath: "/users/userA/journal/j1",
+    operation: "update",
+    expectedResult: "PERMISSION_DENIED",
+    payload: { amount: 0 },
+  },
 ];

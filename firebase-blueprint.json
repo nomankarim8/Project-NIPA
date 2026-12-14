@@ -32,7 +32,7 @@
     },
     "ConversationMessage": {
       "title": "ConversationMessage",
-      "description": "A single voice or text message turn between the user and Nipa, optionally including a compact image thumbnail and grounding sources.",
+      "description": "A single voice or text message turn between the user and Nipa, optionally including a compact image thumbnail, structured HUD action cards, and grounding sources.",
       "type": "object",
       "properties": {
         "id": {
@@ -84,7 +84,7 @@
         },
         "cards": {
           "type": "array",
-          "description": "Up to 4 structured HUD action cards attached to this response."
+          "description": "Up to 4 structured HUD action cards (draft, weather, youtube, workspace, or maps) attached to this response."
         },
         "isPinned": {
           "type": "boolean",
@@ -133,12 +133,159 @@
         }
       },
       "required": ["id", "ownerId", "content", "category", "createdAt", "updatedAt"]
+    },
+    "HabitItem": {
+      "title": "HabitItem",
+      "description": "Daily check-in habit schedule and streak progress tracked in Nipa's Habit Engine.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Habit document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the habit owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Short habit display title."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["morning", "hydration", "evening", "custom"],
+          "description": "Check-in archetype."
+        },
+        "streak": {
+          "type": "number",
+          "description": "Current consecutive day streak."
+        },
+        "bestStreak": {
+          "type": "number",
+          "description": "Highest recorded streak."
+        },
+        "totalCompletions": {
+          "type": "number",
+          "description": "Total lifetime check-in completions."
+        },
+        "lastCompletedDate": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Last completion date in YYYY-MM-DD format."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether proactive check-in reminders are active."
+        },
+        "reminderHour": {
+          "type": "number",
+          "description": "Scheduled hour (0-23) in local time."
+        },
+        "reminderMinute": {
+          "type": "number",
+          "description": "Scheduled minute (0-59) in local time."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when habit was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when habit was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "kind",
+        "streak",
+        "bestStreak",
+        "totalCompletions",
+        "enabled",
+        "reminderHour",
+        "reminderMinute",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Voice-logged or manual expense record or daily mood reflection stored in Nipa's Journal.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Journal entry document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the journal owner."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["expense", "mood"],
+          "description": "Distinguishes expense logs from mood/daily reflections."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Short summary or label for the log."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Numeric spend amount for expense entries."
+        },
+        "currency": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Currency code such as BDT, USD, INR, EUR."
+        },
+        "expenseCategory": {
+          "type": "string",
+          "enum": ["food", "transport", "shopping", "bills", "health", "other"],
+          "description": "Categorized expense bucket."
+        },
+        "moodTag": {
+          "type": "string",
+          "enum": ["happy", "calm", "focused", "tired", "stressed", "excited"],
+          "description": "Primary mood label."
+        },
+        "moodScore": {
+          "type": "number",
+          "description": "Numeric mood intensity score (1 to 5)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional brief journal reflection or receipt details."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was created."
+        }
+      },
+      "required": ["id", "ownerId", "kind", "title", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private owner-only user profile document serving as the parent gate for messages and memories."
+      "description": "Private owner-only user profile document serving as the parent gate for messages, memories, habits, and journal entries."
     },
     "/users/{userId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ConversationMessage" },
@@ -147,6 +294,14 @@
     "/users/{userId}/memories/{memoryId}": {
       "schema": { "$ref": "#/entities/MemoryItem" },
       "description": "Owner-scoped persistent Memory Vault entries."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/HabitItem" },
+      "description": "Owner-scoped habit streaks and proactive check-in schedules."
+    },
+    "/users/{userId}/journal/{entryId}": {
+      "schema": { "$ref": "#/entities/JournalEntry" },
+      "description": "Owner-scoped voice-logged expense and mood journal entries."
     }
   }
 }

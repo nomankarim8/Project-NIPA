@@ -1,22 +1,35 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  BookOpen,
   Brain,
   Download,
   ExternalLink,
   FileText,
+  Flame,
   Pin,
   Plus,
   Trash2,
   X,
 } from "lucide-react";
-import type { ChatMessage, MemoryCategory, MemoryItem } from "../types";
+import type {
+  ChatMessage,
+  HabitItem,
+  HabitKind,
+  JournalEntry,
+  MemoryCategory,
+  MemoryItem,
+} from "../types";
 import RichCard from "./RichCard";
+import HabitsPanel from "./HabitsPanel";
+import JournalPanel from "./JournalPanel";
 
 interface ChatDrawerProps {
   isOpen: boolean;
   messages: ChatMessage[];
   memories: MemoryItem[];
+  habits: HabitItem[];
+  journalEntries: JournalEntry[];
   isSignedIn: boolean;
   userDisplayName?: string;
   onClose: () => void;
@@ -24,6 +37,13 @@ interface ChatDrawerProps {
   onTogglePinMessage: (id: string) => void;
   onAddMemory: (content: string, category: MemoryCategory) => void;
   onDeleteMemory: (id: string) => void;
+  onCompleteHabit: (id: string) => void;
+  onToggleHabitEnabled: (id: string, enabled: boolean) => void;
+  onUpdateHabitTime: (id: string, hour: number, minute: number) => void;
+  onAddHabit: (title: string, kind: HabitKind, hour: number, minute: number) => void;
+  onDeleteHabit: (id: string) => void;
+  onAddJournalEntry: (entry: Omit<JournalEntry, "id" | "createdAt">) => void;
+  onDeleteJournalEntry: (id: string) => void;
 }
 
 function formatTime(timestamp?: number): string {
@@ -57,10 +77,21 @@ const CATEGORY_LABELS: Record<MemoryCategory, string> = {
   task: "Task",
 };
 
+type DrawerTab = "history" | "memory" | "habits" | "journal";
+
+const TAB_TITLES: Record<DrawerTab, string> = {
+  history: "Conversation History",
+  memory: "Memory Vault",
+  habits: "Daily Check-Ins",
+  journal: "Voice Journal",
+};
+
 export default function ChatDrawer({
   isOpen,
   messages,
   memories,
+  habits,
+  journalEntries,
   isSignedIn,
   userDisplayName,
   onClose,
@@ -68,8 +99,15 @@ export default function ChatDrawer({
   onTogglePinMessage,
   onAddMemory,
   onDeleteMemory,
+  onCompleteHabit,
+  onToggleHabitEnabled,
+  onUpdateHabitTime,
+  onAddHabit,
+  onDeleteHabit,
+  onAddJournalEntry,
+  onDeleteJournalEntry,
 }: ChatDrawerProps) {
-  const [activeTab, setActiveTab] = useState<"history" | "memory">("history");
+  const [activeTab, setActiveTab] = useState<DrawerTab>("history");
   const [historyFilter, setHistoryFilter] = useState<"all" | "pinned">("all");
   const [confirmClear, setConfirmClear] = useState(false);
   const [newMemoryText, setNewMemoryText] = useState("");
@@ -160,14 +198,14 @@ export default function ChatDrawer({
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
             transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            aria-label="Conversation History and Memory Vault"
+            aria-label="Assistant Hub Drawer"
             className="fixed top-0 right-0 z-50 h-full w-full max-w-md bg-[#070b10] border-l border-white/10 flex flex-col shadow-2xl"
           >
             <div className="px-6 pt-4 pb-3 border-b border-white/10 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="text-lg font-semibold tracking-wide text-white truncate">
-                    {activeTab === "history" ? "Conversation History" : "Memory Vault"}
+                    {TAB_TITLES[activeTab]}
                   </h2>
                   <p className="text-xs text-white/45 truncate">
                     {isSignedIn
@@ -220,29 +258,53 @@ export default function ChatDrawer({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-1 p-1 bg-white/[0.04] border border-white/10 rounded-xl">
+              <div className="grid grid-cols-4 gap-1 p-1 bg-white/[0.04] border border-white/10 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setActiveTab("history")}
-                  className={`py-1.5 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap text-center ${
                     activeTab === "history"
                       ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/35"
                       : "text-white/60 hover:text-white border border-transparent"
                   }`}
                 >
-                  History ({messages.length})
+                  Chat ({messages.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab("memory")}
-                  className={`py-1.5 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+                  className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                     activeTab === "memory"
                       ? "bg-violet-500/25 text-violet-200 border border-violet-400/35"
                       : "text-white/60 hover:text-white border border-transparent"
                   }`}
                 >
-                  <Brain size={13} />
-                  <span>Memory Vault ({memories.length})</span>
+                  <Brain size={12} />
+                  <span>Vault</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("habits")}
+                  className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                    activeTab === "habits"
+                      ? "bg-amber-500/20 text-amber-200 border border-amber-400/35"
+                      : "text-white/60 hover:text-white border border-transparent"
+                  }`}
+                >
+                  <Flame size={12} />
+                  <span>Habits</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("journal")}
+                  className={`py-1.5 px-1.5 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                    activeTab === "journal"
+                      ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/35"
+                      : "text-white/60 hover:text-white border border-transparent"
+                  }`}
+                >
+                  <BookOpen size={12} />
+                  <span>Journal</span>
                 </button>
               </div>
 
@@ -389,7 +451,7 @@ export default function ChatDrawer({
                   })
                 )}
               </div>
-            ) : (
+            ) : activeTab === "memory" ? (
               <div className="flex-1 flex flex-col overflow-hidden">
                 <form
                   onSubmit={handleSaveMemory}
@@ -475,6 +537,21 @@ export default function ChatDrawer({
                   )}
                 </div>
               </div>
+            ) : activeTab === "habits" ? (
+              <HabitsPanel
+                habits={habits}
+                onCompleteHabit={onCompleteHabit}
+                onToggleHabitEnabled={onToggleHabitEnabled}
+                onUpdateHabitTime={onUpdateHabitTime}
+                onAddHabit={onAddHabit}
+                onDeleteHabit={onDeleteHabit}
+              />
+            ) : (
+              <JournalPanel
+                entries={journalEntries}
+                onAddEntry={onAddJournalEntry}
+                onDeleteEntry={onDeleteJournalEntry}
+              />
             )}
           </motion.aside>
         </>

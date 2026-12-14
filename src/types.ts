@@ -6,11 +6,37 @@ export type VoiceName = "Kore" | "Zephyr" | "Puck" | "Charon" | "Fenrir";
 
 export type LanguageMode = "bengali" | "banglish" | "english";
 
+export type ContextMode = "standard" | "developer" | "tutor" | "travel";
+
 export type MemoryCategory = "preference" | "routine" | "fact" | "task";
+
+export type HabitKind = "morning" | "hydration" | "evening" | "custom";
+
+export type ExpenseCategory =
+  | "food"
+  | "transport"
+  | "shopping"
+  | "bills"
+  | "health"
+  | "other";
+
+export type MoodTag =
+  | "happy"
+  | "calm"
+  | "focused"
+  | "tired"
+  | "stressed"
+  | "excited";
 
 export interface GroundingSource {
   title: string;
   uri: string;
+}
+
+export interface UserLocation {
+  lat: number;
+  lng: number;
+  accuracy?: number;
 }
 
 export interface AttachedImage {
@@ -27,9 +53,33 @@ export interface AttachedDocument {
   sizeBytes?: number;
 }
 
+export interface MapPlaceItem {
+  id: string;
+  name: string;
+  address?: string;
+  lat: number;
+  lng: number;
+  rating?: number;
+  userRatingCount?: number;
+  openNow?: boolean;
+  mapsUri?: string;
+  directionsUri?: string;
+}
+
+export interface MapCardData {
+  centerLat: number;
+  centerLng: number;
+  userLat?: number;
+  userLng?: number;
+  durationText?: string;
+  distanceText?: string;
+  travelMode?: string;
+  places: MapPlaceItem[];
+}
+
 export interface ActionCard {
   id: string;
-  type: "draft" | "weather" | "youtube" | "workspace";
+  type: "draft" | "weather" | "youtube" | "workspace" | "maps";
   title: string;
   subtitle?: string;
   content?: string;
@@ -37,7 +87,7 @@ export interface ActionCard {
   language?: string;
   recipient?: string;
   url?: string;
-  meta?: Record<string, string>;
+  mapData?: MapCardData;
 }
 
 export interface PendingWorkspaceAction {
@@ -72,6 +122,43 @@ export interface MemoryItem {
   updatedAt: number;
 }
 
+export interface HabitItem {
+  id: string;
+  title: string;
+  kind: HabitKind;
+  streak: number;
+  bestStreak: number;
+  totalCompletions: number;
+  lastCompletedDate?: string;
+  enabled: boolean;
+  reminderHour: number;
+  reminderMinute: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface HabitCommand {
+  operation: "checkin" | "create" | "toggle" | "list";
+  title?: string;
+  kind?: HabitKind;
+  reminderHour?: number;
+  reminderMinute?: number;
+  enabled?: boolean;
+}
+
+export interface JournalEntry {
+  id: string;
+  kind: "expense" | "mood";
+  title: string;
+  amount?: number;
+  currency?: string;
+  expenseCategory?: ExpenseCategory;
+  moodTag?: MoodTag;
+  moodScore?: number;
+  note?: string;
+  createdAt: number;
+}
+
 export interface HudTimer {
   id: string;
   label: string;
@@ -97,6 +184,7 @@ export interface AppSettings {
   mood: MoodIntensity;
   voiceName: VoiceName;
   languageMode: LanguageMode;
+  contextMode: ContextMode;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -105,4 +193,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mood: "balanced",
   voiceName: "Kore",
   languageMode: "bengali",
+  contextMode: "standard",
 };
+
+export interface SnapDetectionResult {
+  qrUrl?: string;
+  qrText?: string;
+  suggestedTag?: "qr" | "receipt" | "math" | "error" | "code";
+}

@@ -7,11 +7,14 @@ import {
   Copy,
   ExternalLink,
   Mail,
+  MapPin,
   MessageCircle,
+  Navigation,
   Play,
   Send,
 } from "lucide-react";
 import type { ActionCard } from "../types";
+import MapsMiniCard from "./MapsMiniCard";
 
 interface RichCardProps {
   card: ActionCard;
@@ -34,6 +37,9 @@ export default function RichCard({ card, compact = false }: RichCardProps) {
   };
 
   const renderIcon = () => {
+    if (card.type === "maps") {
+      return <MapPin size={15} className="text-cyan-300 shrink-0" />;
+    }
     if (card.type === "weather") {
       return <CloudSun size={15} className="text-amber-300 shrink-0" />;
     }
@@ -111,7 +117,7 @@ export default function RichCard({ card, compact = false }: RichCardProps) {
               )}
             </button>
           )}
-          {sendHref && (
+          {sendHref && !card.mapData && (
             <a
               href={sendHref}
               target="_blank"
@@ -123,6 +129,11 @@ export default function RichCard({ card, compact = false }: RichCardProps) {
                   <Send size={11} />
                   <span>Send</span>
                 </>
+              ) : card.type === "maps" ? (
+                <>
+                  <Navigation size={11} />
+                  <span>Directions</span>
+                </>
               ) : (
                 <>
                   <ExternalLink size={11} />
@@ -133,6 +144,8 @@ export default function RichCard({ card, compact = false }: RichCardProps) {
           )}
         </div>
       </div>
+
+      {card.mapData && <MapsMiniCard mapData={card.mapData} compact={compact} />}
 
       {card.content && (
         <div
